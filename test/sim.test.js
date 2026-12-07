@@ -94,9 +94,17 @@ test('crew: N builders finish a stage ~N times faster than one', () => {
   }
 });
 
-test('crew: a full crew needs about 4 s per house stage, so the work is visible', () => {
+test('crew: builders skip unreachable crew spots instead of retrying them forever', () => {
+  // seed 90210: the nearest free farm spot had no path, so every builder stalled on it
+  const sim = createSimulation(90210);
+  for (let t = 0; t < 3000; t += 0.1) sim.update(0.1);
+  const built = sim.buildings.filter((b) => b.stage === 5 && !b.initial).length;
+  assert.ok(built >= 10, `>=10 buildings by 3000 s, got ${built}`);
+});
+
+test('crew: a full crew needs about 2 s per house stage, so the work is visible', () => {
   const t = stageTime(CREW_MAX);
-  assert.ok(t >= 3.5 && t <= 5, `full crew finished house stage 1 in ${t.toFixed(2)} s`);
+  assert.ok(t >= 1.6 && t <= 2.4, `full crew finished house stage 1 in ${t.toFixed(2)} s`);
 });
 
 test('crew: slots are released after abort and after completion', () => {

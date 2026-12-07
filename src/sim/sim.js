@@ -13,8 +13,8 @@ import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
 const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
-// builder-seconds multiplier so work is visible: house work 4 * mean STAGE_WORK 1.12 * 9 / 10 builders = ~4 s per stage
-const BUILD_PACE = 9;
+// builder-seconds multiplier so work is visible: house work 4 * mean STAGE_WORK 1.12 * 4 / 10 builders = ~1.8 s per stage
+const BUILD_PACE = 4;
 const MAX_POP = 90;
 
 export function createSimulation(seed) {

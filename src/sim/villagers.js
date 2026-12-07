@@ -446,6 +446,7 @@ function builderTask(sim, v) {
     if (missingAny) continue;
     if (b.crew.size >= CREW_MAX) continue;
     const slot = crewSlot(sim, b, v);
+    if (slot < 0) continue;
     b.crew.set(v.id, slot);
     const leave = () => { b.crew.delete(v.id); };
     const [wx, wz, fx, fz] = crewPoint(sim, b, slot);
@@ -458,17 +459,19 @@ function builderTask(sim, v) {
   return null;
 }
 
-// Free crew slot whose work point is nearest the villager (a returning builder keeps its spot).
+// Nearest free crew slot the villager can reach (a returning builder keeps its spot), or -1.
 function crewSlot(sim, b, v) {
   const taken = new Set(b.crew.values());
-  let best = -1, bd = Infinity;
+  const free = [];
   for (let i = 0; i < CREW_MAX; i++) {
     if (taken.has(i)) continue;
     const [x, z] = crewPoint(sim, b, i);
-    const d = Math.hypot(x - v.x, z - v.z);
-    if (d < bd) { bd = d; best = i; }
+    free.push([Math.hypot(x - v.x, z - v.z), i, x, z]);
   }
-  return best;
+  free.sort((a, c) => a[0] - c[0]);
+  // an unreachable spot would fail the walk and be picked again every retry
+  for (const [d, i, x, z] of free) if (d < 0.6 || sim.findPath(v.x, v.z, x, z)) return i;
+  return -1;
 }
 
 // Fixed work spot for crew slot i, spread around the site, plus the point to face: [x, z, fx, fz].
