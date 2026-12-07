@@ -7,6 +7,7 @@ const walk = (x, z) => ({ k: 'walk', x, z }); // straight line, no pathfinding (
 const work = (t, anim, tool = null, face = null, tick = null) => ({ k: 'work', t, anim, tool, face, tick });
 const doit = (fn) => ({ k: 'do', fn });
 const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
+export const CREW_MAX = 10; // builders working one building at once
 
 export function updateVillager(sim, v, dt) {
   v.animT += dt;
@@ -443,14 +444,56 @@ function builderTask(sim, v) {
     }
     const missingAny = needs.some(([r, n]) => (b.delivered[r] || 0) < n);
     if (missingAny) continue;
-    const [wx, wz] = workPoint(sim, b);
-    const fx = b.ring ? wx + Math.cos(b.ring.cur || 0) : b.x, fz = b.ring ? wz : b.z;
-    return task([
-      go(wx, wz),
-      work(3.5, b.stage === 0 ? 'pick' : 'hammer', b.stage === 0 ? 'pick' : 'hammer', [fx, fz], (dt) => sim.addWork(b, dt)),
-    ]);
+    if (b.crew.size >= CREW_MAX) continue;
+    const slot = crewSlot(sim, b, v);
+    b.crew.set(v.id, slot);
+    const leave = () => { b.crew.delete(v.id); };
+    const [wx, wz, fx, fz] = crewPoint(sim, b, slot);
+    const stage = b.stage;
+    const tool = stage === 0 ? 'pick' : 'hammer';
+    // the step ends when the stage advances, so nobody works ahead of the next stage's materials
+    const step = work(3.5, tool, tool, [fx, fz], (dt) => { if (b.stage !== stage) step.t = 0; else sim.addWork(b, dt); });
+    return task([go(wx, wz), step, doit(leave)], leave);
   }
   return null;
+}
+
+// Free crew slot whose work point is nearest the villager (a returning builder keeps its spot).
+function crewSlot(sim, b, v) {
+  const taken = new Set(b.crew.values());
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < CREW_MAX; i++) {
+    if (taken.has(i)) continue;
+    const [x, z] = crewPoint(sim, b, i);
+    const d = Math.hypot(x - v.x, z - v.z);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+
+// Fixed work spot for crew slot i, spread around the site, plus the point to face: [x, z, fx, fz].
+export function crewPoint(sim, b, i) {
+  if (b.ring) {
+    const segs = b.ring.segs;
+    const frac = Math.min(0.999, (b.stage + b.work / sim.workNeeded(b)) / 5);
+    const n = segs.length;
+    const s = segs[(Math.floor(frac * n) + i - (CREW_MAX >> 1) + n) % n];
+    const dx = s.x - b.ring.cx, dz = s.z - b.ring.cz, L = Math.hypot(dx, dz) || 1;
+    return [s.x - (dx / L) * 2, s.z - (dz / L) * 2, s.x, s.z];
+  }
+  if (b.type === 'bridge') {
+    const [x, z] = sim.toWorld(b, ((i >> 1) - 2) * 0.7, (i % 2 ? 1 : -1) * (b.d / 2 + 0.5));
+    return [x, z, b.x, b.z];
+  }
+  // evenly along the perimeter of the footprint grown by 1.2 on each side, starting at the front
+  const W = b.w + 2.4, D = b.d + 2.4;
+  let s = ((i + 0.5) / CREW_MAX) * 2 * (W + D), lx, lz;
+  if (s < W) { lx = s - W / 2; lz = D / 2; }
+  else if ((s -= W) < D) { lx = W / 2; lz = D / 2 - s; }
+  else if ((s -= D) < W) { lx = W / 2 - s; lz = -D / 2; }
+  else { lx = -W / 2; lz = s - W - D / 2; }
+  const [x, z] = sim.toWorld(b, lx, lz);
+  return [x, z, b.x, b.z];
 }
 
 function workPoint(sim, b) {
