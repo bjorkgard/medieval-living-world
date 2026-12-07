@@ -1,4 +1,4 @@
-# Levande värld – en medeltida by
+# Living World – a medieval village
 
 A fullscreen browser scene (Vite + Three.js, plain ES modules) where a medieval village grows on its
 own over simulated years. Every page load generates a new world (random seed): coast, lakes, a river,
@@ -21,11 +21,11 @@ npm run smoke    # optional: drives headless Chrome over CDP at 5x for 15 min (n
 ## Controls
 
 - Drag: rotate · right-drag: pan · scroll: zoom
-- Buttons: Paus / 1× / 2× / 5× / Helskärm. Keys: Space (pause), 1, 2, 3/5, F (fullscreen)
+- Buttons: Pause / 1× / 2× / 5× / Fullscreen. Keys: Space (pause), 1, 2, 3/5, F (fullscreen)
 
 ## What happens
 
-- Time: starts year 1000; seasons Vår → Sommar → Höst → Vinter (504 s per season at 1×, 9 days of 56 s each).
+- Time: starts year 1000; seasons Spring → Summer → Autumn → Winter (504 s per season at 1×, 9 days of 56 s each).
   Day/night cycle, weather (rain, snow, cloud), snow cover, autumn colours, bare winter trees.
 - Villagers (agent-based): builders, woodcutters (fell trees, leave stumps, replant), sawyers, quarriers,
   smiths (glowing forge, sparks), fishers (rowing boats), hunters (deer), farmers (plough, sow, harvest),
@@ -51,7 +51,7 @@ src/world/worldgen.js  trees, quarries, settlement site, entry road (pure)
 src/sim/               simulation (pure JS, runs headless): sim, villagers, animals, roads, pathfind, defs
 src/render/            three.js views: terrain, water, sky, vegetation, buildings + models, villagers,
                        fields, effects (particles, lights, birds), kit (geometry merge), textures, env
-src/ui/                Swedish overlay
+src/ui/                HUD overlay
 test/sim.test.js       headless growth test (6 seeds, 15 min at 5x of sim time)
 scripts/smoke.mjs      browser smoke test via Chrome DevTools Protocol
 ```
