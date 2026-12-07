@@ -94,6 +94,11 @@ test('crew: N builders finish a stage ~N times faster than one', () => {
   }
 });
 
+test('crew: a full crew needs about 4 s per house stage, so the work is visible', () => {
+  const t = stageTime(CREW_MAX);
+  assert.ok(t >= 3.5 && t <= 5, `full crew finished house stage 1 in ${t.toFixed(2)} s`);
+});
+
 test('crew: slots are released after abort and after completion', () => {
   const { sim, b } = crewSite(3, 4);
   tickVillagers(sim, 0.05);

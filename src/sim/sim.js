@@ -13,6 +13,8 @@ import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
 const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
+// builder-seconds multiplier so work is visible: house work 4 * mean STAGE_WORK 1.12 * 9 / 10 builders = ~4 s per stage
+const BUILD_PACE = 9;
 const MAX_POP = 90;
 
 export function createSimulation(seed) {
@@ -217,7 +219,7 @@ export class Sim {
     return b.stage < 4 && def.stages ? def.stages[b.stage] : [];
   }
   workNeeded(b) {
-    return DEFS[b.type].work * STAGE_WORK[b.stage] * (b.type === 'bridge' ? 1 : 1);
+    return DEFS[b.type].work * STAGE_WORK[b.stage] * BUILD_PACE;
   }
   stageReady(b) {
     return this.stageNeeds(b).every(([r, n]) => (b.delivered[r] || 0) >= n);
@@ -622,7 +624,7 @@ export class Sim {
     const want = [];
     const add = (job, n) => { if (n > 0) want.push([job, n]); };
     // up to a full crew (10) per project, capped so food and wood jobs still get villagers
-    add('builder', projects ? clamp(projects * 10, 1, Math.max(1, Math.round(P * 0.45))) : 0);
+    add('builder', projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0);
     add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
     add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
     const foodSlots = [
