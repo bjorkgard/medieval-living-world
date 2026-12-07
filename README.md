@@ -53,4 +53,3 @@ src/ui/                Swedish overlay
 test/sim.test.js       headless growth test (6 seeds, 5 min at 5x of sim time)
 scripts/smoke.mjs      browser smoke test via Chrome DevTools Protocol
 ```
-# medieval-living-world

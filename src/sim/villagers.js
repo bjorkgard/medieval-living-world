@@ -1,0 +1,487 @@
+// Villager behaviour: job task planners + a small action executor (go / work / do / boat / field / sleep).
+import { DEFS, SEASON } from './defs.js';
+import { WATER_DEEP } from '../world/terrain.js';
+
+const go = (x, z) => ({ k: 'go', x, z });
+const walk = (x, z) => ({ k: 'walk', x, z }); // straight line, no pathfinding (piers, fields)
+const work = (t, anim, tool = null, face = null, tick = null) => ({ k: 'work', t, anim, tool, face, tick });
+const doit = (fn) => ({ k: 'do', fn });
+const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
+
+export function updateVillager(sim, v, dt) {
+  v.animT += dt;
+  if (v.wait > 0) { v.wait -= dt; v.anim = 'idle'; return; }
+  if (!v.task) {
+    v.task = planTask(sim, v);
+    if (!v.task) { v.wait = 1 + sim.rng(); v.anim = 'idle'; return; }
+  }
+  const a = v.task.actions[v.task.i];
+  if (!a) { v.task = null; return; }
+  const r = run(sim, v, a, dt);
+  if (r === 'done') v.task.i++;
+  else if (r === 'fail') { abortTask(sim, v); v.wait = 1.5 + sim.rng(); }
+}
+
+export function abortTask(sim, v) {
+  const t = v.task;
+  v.task = null;
+  if (t && t.onAbort) t.onAbort();
+  if (v.carry && v.carry.to) {
+    const b = sim.byId(v.carry.to);
+    if (b) b.inTransit[v.carry.res] = Math.max(0, (b.inTransit[v.carry.res] || 0) - v.carry.n);
+    sim.res[v.carry.res] += v.carry.n;
+  }
+  v.carry = null;
+  v.load = null;
+  v.tool = null;
+  v.path = null;
+  if (v.inBoat) disembark(sim, v);
+  v.visible = true;
+}
+
+function moveAlong(sim, v, dt, speedMul = 1) {
+  const p = v.path;
+  let dist = v.speed * speedMul * dt;
+  const k = sim.terrain.cellOf(v.x, v.z);
+  if (k >= 0) {
+    const road = sim.roads.level(k);
+    const wet = sim.terrain.water[k] && !(sim.bridgeH[k] === sim.bridgeH[k]);
+    dist *= (1 + 0.35 * road) * (wet ? 0.45 : 1) * (v.load ? 0.88 : 1);
+  }
+  while (dist > 0 && v.pi < p.length) {
+    const [tx, tz] = p[v.pi];
+    const dx = tx - v.x, dz = tz - v.z;
+    const L = Math.hypot(dx, dz);
+    if (L <= dist) {
+      v.x = tx; v.z = tz; dist -= L; v.pi++;
+    } else {
+      v.x += (dx / L) * dist; v.z += (dz / L) * dist;
+      turnTo(v, Math.atan2(dx, dz), dt);
+      dist = 0;
+    }
+  }
+  const nk = sim.terrain.cellOf(v.x, v.z);
+  if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk); }
+  return v.pi >= p.length;
+}
+
+function turnTo(v, target, dt) {
+  let d = target - v.heading;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  v.heading += d * Math.min(1, dt * 10);
+}
+function face(v, x, z) { v.heading = Math.atan2(x - v.x, z - v.z); }
+
+function run(sim, v, a, dt) {
+  switch (a.k) {
+    case 'go': {
+      if (!a.started) {
+        a.started = true;
+        if (Math.hypot(a.x - v.x, a.z - v.z) < 0.6) return 'done';
+        v.path = sim.findPath(v.x, v.z, a.x, a.z);
+        v.pi = 1;
+        if (!v.path) return 'fail';
+      }
+      v.anim = 'walk';
+      return moveAlong(sim, v, dt) ? 'done' : null;
+    }
+    case 'walk': {
+      if (!a.started) { a.started = true; v.path = [[v.x, v.z], [a.x, a.z]]; v.pi = 1; }
+      v.anim = a.anim || 'walk';
+      return moveAlong(sim, v, dt, a.speed || 1) ? 'done' : null;
+    }
+    case 'work': {
+      v.anim = a.anim;
+      v.tool = a.tool;
+      if (a.face) face(v, a.face[0], a.face[1]);
+      if (a.tick) a.tick(dt);
+      a.t -= dt;
+      if (a.t <= 0) { v.tool = null; return 'done'; }
+      return null;
+    }
+    case 'do': return a.fn() === false ? 'fail' : 'done';
+    case 'sleep': {
+      v.visible = false;
+      v.anim = 'idle';
+      if (!sim.isNight()) { v.visible = true; return 'done'; }
+      return null;
+    }
+    case 'boat': {
+      const boat = a.boat;
+      const dx = a.x - boat.x, dz = a.z - boat.z, L = Math.hypot(dx, dz);
+      const step = 2.6 * dt;
+      v.anim = 'row';
+      if (L <= step) { boat.x = a.x; boat.z = a.z; }
+      else {
+        boat.x += (dx / L) * step; boat.z += (dz / L) * step;
+        let d = Math.atan2(dx, dz) - boat.heading;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        boat.heading += d * Math.min(1, dt * 3);
+      }
+      boat.rowing = L > step;
+      v.x = boat.x; v.z = boat.z; v.heading = boat.heading;
+      return L <= step ? 'done' : null;
+    }
+    default: return 'done';
+  }
+}
+
+// ---------------------------------------------------------------- planners
+function planTask(sim, v) {
+  if (v.arriving) {
+    v.arriving = false;
+    const c = sim.center;
+    return task([go(c.x + (sim.rng() - 0.5) * 6, c.z + (sim.rng() - 0.5) * 6), work(2, 'wave')]);
+  }
+  const night = sim.isNight();
+  if (night) return homeTask(sim, v);
+  if (sim.festival > 0 && sim.dayFrac() > 0.45) return festivalTask(sim, v);
+  const f = JOBS[v.job] || idleTask;
+  return f(sim, v) || (sim.res.food < sim.villagers.length * 6 && v.job !== 'hunter' && hunterTask(sim, v)) || idleTask(sim, v);
+}
+
+function homeTask(sim, v) {
+  const h = sim.byId(v.home);
+  if (!h) return task([work(3, 'idle')]);
+  const [dx, dz] = h.type === 'tent' ? sim.toWorld(h, 0, h.d / 2 + 0.8) : sim.doorOf(h);
+  return task([go(dx, dz), { k: 'sleep' }]);
+}
+
+function festivalTask(sim, v) {
+  const c = sim.complete('market') || sim.campfire;
+  const a = sim.rng() * Math.PI * 2, r = 3 + sim.rng() * 4;
+  const x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r;
+  return task([go(x, z), work(6 + sim.rng() * 4, 'dance', null, [c.x, c.z])]);
+}
+
+function idleTask(sim, v) {
+  const spots = [sim.campfire, sim.complete('well'), sim.complete('market'), sim.complete('tavern')].filter(Boolean);
+  const s = spots[Math.floor(sim.rng() * spots.length)];
+  const a = sim.rng() * Math.PI * 2, r = 2.5 + sim.rng() * 3;
+  const pt = s.type ? sim.doorOf(s) : [s.x, s.z];
+  return task([go(pt[0] + Math.cos(a) * r, pt[1] + Math.sin(a) * r), work(4 + sim.rng() * 5, 'talk', null, [s.x, s.z])]);
+}
+
+function dropAt(sim, v, b, res, n) {
+  const [dx, dz] = sim.doorOf(b);
+  return [go(dx, dz), doit(() => { sim.res[res] += n; v.load = null; v.carry = null; })];
+}
+
+function woodcutterTask(sim, v, forBuilder = false) {
+  if (!forBuilder && sim.res.logs >= 40) return null;
+  const sink = sim.sinkOf('logs');
+  const tr = sim.findTree(sink.x, sink.z);
+  if (!tr) return null;
+  tr.reservedBy = v.id;
+  const a = Math.atan2(sink.x - tr.x, sink.z - tr.z) + (sim.rng() - 0.5);
+  const sx = tr.x + Math.sin(a) * 1.3, sz = tr.z + Math.cos(a) * 1.3;
+  const fall = a + Math.PI + (sim.rng() - 0.5) * 0.8; // falls away from the cutter
+  const len = 7 * tr.scale;
+  const mx = tr.x + Math.sin(fall) * len * 0.45, mz = tr.z + Math.cos(fall) * len * 0.45;
+  const actions = [
+    go(sx, sz),
+    doit(() => tr.state === 'standing' || false),
+    work(5.5, 'chop', 'axe', [tr.x, tr.z]),
+    doit(() => { tr.state = 'falling'; tr.fallDir = fall; tr.stateT = sim.t; sim.felledTrees++; sim.markTree(tr); }),
+    work(1.6, 'idle', 'axe', [mx, mz]),
+    doit(() => { tr.state = 'log'; sim.markTree(tr); }),
+    go(mx + Math.sin(fall + 1.57) * 0.9, mz + Math.cos(fall + 1.57) * 0.9),
+    work(2.2, 'chop', 'axe', [mx, mz]),
+    doit(() => { tr.state = 'gone'; tr.stump = true; tr.stumpAge = 0; tr.stumpX = tr.x; tr.stumpZ = tr.z; tr.reservedBy = 0; v.load = 'log'; v.carry = { res: 'logs', n: 2 }; sim.markTree(tr); }),
+  ];
+  if (sim.rng() < 0.6) {
+    actions.push(work(1.4, 'kneel'));
+    actions.push(doit(() => {
+      tr.x += (sim.rng() - 0.5) * 2.2; tr.z += (sim.rng() - 0.5) * 2.2;
+      tr.state = 'sapling'; tr.growth = 0.04; tr.rot = sim.rng() * 6.28; sim.markTree(tr);
+    }));
+  }
+  actions.push(...dropAt(sim, v, sink, 'logs', 2));
+  return task(actions, () => { if (tr.reservedBy === v.id) tr.reservedBy = 0; if (tr.state === 'falling' || tr.state === 'log') { tr.state = 'gone'; tr.stump = true; tr.stumpX = tr.x; tr.stumpZ = tr.z; sim.markTree(tr); } });
+}
+
+function quarryTask(sim, v, forBuilder = false) {
+  if (!forBuilder && sim.res.stone >= 60) return null;
+  let q = null, bd = Infinity;
+  for (const qq of sim.quarries) {
+    const d = Math.hypot(qq.x - v.x, qq.z - v.z);
+    if (d < bd) { bd = d; q = qq; }
+  }
+  if (!q) return null;
+  const sink = sim.sinkOf('stone');
+  const a = Math.atan2(sink.x - q.x, sink.z - q.z) + (sim.rng() - 0.5) * 1.6;
+  const sx = q.x + Math.sin(a) * 5.5, sz = q.z + Math.cos(a) * 5.5;
+  const ore = !forBuilder && sim.complete('smithy') && sim.res.iron < 4 && sim.rng() < 0.5;
+  return task([
+    go(sx, sz),
+    work(6, 'pick', 'pick', [q.x, q.z]),
+    doit(() => { v.load = ore ? 'ore' : 'stone'; v.carry = ore ? { res: 'iron', n: 1 } : { res: 'stone', n: 2 }; }),
+    ...dropAt(sim, v, sink, ore ? 'iron' : 'stone', ore ? 1 : 2),
+  ]);
+}
+
+function sawPoint(sim, b) { return sim.toWorld(b, b.w * 0.15, b.d / 2 + 0.6); }
+
+function sawyerTask(sim, v, forBuilder = false) {
+  const b = sim.complete('sawmill') || sim.complete('sawpit');
+  if (!b) return null;
+  if (!forBuilder && sim.res.planks >= 60) return null;
+  if (sim.res.logs < 1) return forBuilder ? woodcutterTask(sim, v, true) : woodcutterTask(sim, v);
+  sim.res.logs -= 1;
+  const [px, pz] = sawPoint(sim, b);
+  let done = false;
+  return task([
+    go(px, pz),
+    work(4.5, 'saw', 'saw', [b.x, b.z], (dt) => { b.active = 1; void dt; }),
+    doit(() => { done = true; sim.res.planks += 2; }),
+  ], () => { if (!done) sim.res.logs += 1; });
+}
+
+function smithTask(sim, v) {
+  const b = sim.complete('smithy');
+  if (!b) return null;
+  const [ax, az] = sim.toWorld(b, b.w * 0.18, b.d / 2 - 0.6);
+  if (sim.res.iron < 1 || sim.res.tools >= 24) return task([go(ax, az), work(5, 'idle', null, [b.x, b.z], () => { b.active = Math.max(b.active, 0.5); })]);
+  sim.res.iron -= 1;
+  let done = false;
+  return task([
+    go(ax, az),
+    work(7, 'hammer', 'hammer', sim.toWorld(b, b.w * 0.18, 0), () => { b.active = 1; }),
+    doit(() => { done = true; sim.res.tools += 1; }),
+  ], () => { if (!done) sim.res.iron += 1; });
+}
+
+function fisherTask(sim, v) {
+  const docks = sim.completeAll('dock');
+  for (const d of docks) {
+    const boat = sim.boats.find((b) => b.dock === d.id && (!b.user || b.user === v.id));
+    if (!boat) continue;
+    const tgt = waterTarget(sim, d);
+    if (!tgt) return null;
+    boat.user = v.id;
+    const [ex, ez] = d.pierEnd;
+    const [sx, sz] = sim.toWorld(d, d.w * 0.3, -d.d / 2 - 0.6);
+    const home = boat.home;
+    return task([
+      go(sx, sz),
+      walk(ex, ez),
+      doit(() => { v.inBoat = boat.id; v.x = boat.x; v.z = boat.z; }),
+      { k: 'boat', boat, x: tgt[0], z: tgt[1] },
+      work(7 + sim.rng() * 5, 'fish', 'rod', null, () => { boat.rowing = false; }),
+      { k: 'boat', boat, x: home[0], z: home[1] },
+      doit(() => { disembark(sim, v); boat.rowing = false; v.load = 'fish'; v.carry = { res: 'food', n: 5 }; }),
+      walk(sx, sz),
+      ...dropAt(sim, v, sim.sinkOf('food'), 'food', 5),
+      doit(() => { if (boat.user === v.id) boat.user = 0; }),
+    ], () => { if (boat.user === v.id) boat.user = 0; boat.x = home[0]; boat.z = home[1]; boat.rowing = false; });
+  }
+  return null;
+}
+
+function disembark(sim, v) {
+  const boat = sim.boats.find((b) => b.id === v.inBoat);
+  v.inBoat = 0;
+  const d = boat && sim.byId(boat.dock);
+  if (d) { v.x = d.pierEnd[0]; v.z = d.pierEnd[1]; }
+}
+
+function waterTarget(sim, d) {
+  const T = sim.terrain;
+  const [mx, mz] = d.moor;
+  for (let i = 0; i < 30; i++) {
+    const a = d.rot + Math.PI + (sim.rng() - 0.5) * 2.6, r = 18 + sim.rng() * 45;
+    const x = mx + Math.sin(a) * r, z = mz + Math.cos(a) * r;
+    let ok = true;
+    for (let s = 2; s <= r + 3; s += 2) {
+      const k = T.cellOf(mx + Math.sin(a) * s, mz + Math.cos(a) * s);
+      if (k < 0 || T.water[k] !== WATER_DEEP || T.cellH[k] > -0.7 || T.waterDist[k] > 0 && false) { ok = false; break; }
+    }
+    if (ok) return [x, z];
+  }
+  return null;
+}
+
+function hunterTask(sim, v) {
+  let best = null, bd = Infinity;
+  for (const d of sim.deer) {
+    if (d.state !== 'alive') continue;
+    const dd = Math.hypot(d.x - v.x, d.z - v.z);
+    if (dd < bd && Math.hypot(d.x - sim.center.x, d.z - sim.center.z) < 190) { bd = dd; best = d; }
+  }
+  if (!best || sim.res.food > 120) return null;
+  const deer = best;
+  const a = Math.atan2(v.x - deer.x, v.z - deer.z);
+  const sx = deer.x + Math.sin(a) * 11, sz = deer.z + Math.cos(a) * 11;
+  let hit = false;
+  return task([
+    go(sx, sz),
+    work(1.8, 'aim', 'bow', [deer.x, deer.z], () => { v.aimAt = [deer.x, deer.z]; }),
+    doit(() => {
+      if (deer.state !== 'alive' || Math.hypot(deer.x - v.x, deer.z - v.z) > 30) return false;
+      deer.state = 'dead'; deer.deadT = sim.t; hit = true; v.arrowT = sim.t;
+    }),
+    go(deer.x + 0.8, deer.z + 0.8),
+    work(1.6, 'kneel', null, [deer.x, deer.z]),
+    doit(() => { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.7; v.load = 'carcass'; v.carry = { res: 'food', n: 7 }; }),
+    ...dropAt(sim, v, sim.sinkOf('food'), 'food', 7),
+  ], () => { if (hit && deer.state === 'dead') { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.5; } });
+}
+
+function fieldRowPoints(sim, f, row) {
+  const lx = -f.w / 2 + (row + 0.5) * (f.w / f.rows);
+  const up = row % 2 === 0;
+  const a = sim.toWorld(f, lx, up ? -f.d / 2 + 0.6 : f.d / 2 - 0.6);
+  const b = sim.toWorld(f, lx, up ? f.d / 2 - 0.6 : -f.d / 2 + 0.6);
+  return [a, b];
+}
+
+function farmerTask(sim, v) {
+  const s = sim.seasonIndex();
+  const fields = sim.fields.filter((f) => f.live);
+  if (!fields.length) return null;
+  let f = null, op = null;
+  const sowSeason = s === 0 || (s === 1 && sim.seasonFrac() < 0.6);
+  const ripe = fields.find((ff) => ff.state === 'ripe' && (!ff.busy || ff.busy === v.id));
+  if (ripe) { f = ripe; op = 'harvest'; }
+  for (const ff of f ? [] : fields) {
+    if (ff.busy && ff.busy !== v.id) continue;
+    if ((sowSeason || s === 2) && (ff.state === 'grass' || ff.state === 'stubble')) { f = ff; op = 'plow'; break; }
+    if (sowSeason && ff.state === 'plowed') { f = ff; op = 'sow'; break; }
+    if (ff.state === 'ripe') { f = ff; op = 'harvest'; break; }
+  }
+  if (!f) {
+    if (s === 1) {
+      const ff = fields[Math.floor(sim.rng() * fields.length)];
+      const [x, z] = sim.toWorld(ff, (sim.rng() - 0.5) * ff.w * 0.8, (sim.rng() - 0.5) * ff.d * 0.8);
+      return task([go(x, z), work(5, 'hoe', 'hoe')]);
+    }
+    return null;
+  }
+  f.busy = v.id;
+  const anim = { plow: 'hoe', sow: 'sow', harvest: 'harvest' }[op];
+  const tool = { plow: 'hoe', sow: null, harvest: 'scythe' }[op];
+  const actions = [];
+  const rows = [f.row, f.row + 1, f.row + 2].filter((r) => r < f.rows);
+  const [p0] = fieldRowPoints(sim, f, rows[0]);
+  actions.push(go(p0[0], p0[1]));
+  for (const r of rows) {
+    const [a, b] = fieldRowPoints(sim, f, r);
+    actions.push(walk(a[0], a[1]));
+    actions.push({ k: 'walk', x: b[0], z: b[1], anim, speed: 0.85 });
+    actions.push(doit(() => { void tool; }));
+  }
+  const total = 36 * (sim.complete('mill') ? 1.5 : 1);
+  actions.push(doit(() => {
+    f.row += rows.length;
+    f.progress = f.row / f.rows;
+    if (f.row >= f.rows) {
+      f.row = 0; f.progress = 0;
+      f.state = op === 'plow' ? 'plowed' : op === 'sow' ? 'sown' : 'stubble';
+      if (op === 'sow') f.growth = 0;
+    }
+    f.busy = 0;
+    if (op === 'harvest') { v.load = 'sack'; v.carry = { res: 'food', n: (total * rows.length) / f.rows }; }
+  }));
+  if (op === 'harvest') {
+    const barn = sim.byId(f.farm) || sim.stockpile;
+    actions.push(...dropAt(sim, v, barn, 'food', (total * rows.length) / f.rows));
+  }
+  const t = task(actions, () => { if (f.busy === v.id) f.busy = 0; });
+  t.tool = tool;
+  return t;
+}
+
+function shepherdTask(sim, v) {
+  const pens = sim.completeAll('pen');
+  if (!pens.length) return null;
+  const pen = pens[Math.floor(sim.rng() * pens.length)];
+  const [gx, gz] = sim.doorOf(pen);
+  const pts = [];
+  for (let i = 0; i < 3; i++) pts.push(sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.7, (sim.rng() - 0.5) * pen.d * 0.7));
+  return task([
+    go(gx, gz),
+    ...pts.flatMap((p) => [{ k: 'walk', x: p[0], z: p[1], anim: 'walk', speed: 0.5 }, work(2.5, 'tend', 'staff')]),
+    walk(gx, gz),
+    doit(() => { sim.res.food += 0.35 * (pen.sheep || 0); }),
+  ]);
+}
+
+function builderTask(sim, v) {
+  const projects = sim.buildings.filter((b) => b.stage < 5).sort((a, b) => a.id - b.id);
+  for (const b of projects) {
+    const needs = sim.stageNeeds(b);
+    for (const [res, n] of needs) {
+      const missing = n - (b.delivered[res] || 0) - (b.inTransit[res] || 0);
+      if (missing <= 0) continue;
+      if (sim.res[res] < 1) {
+        // gather raw material ourselves
+        if (res === 'logs') return woodcutterTask(sim, v, true);
+        if (res === 'stone') return quarryTask(sim, v, true);
+        if (res === 'planks') return sawyerTask(sim, v, true) || woodcutterTask(sim, v, true);
+        continue; // tools / iron: wait for smith or merchant
+      }
+      const take = Math.min(2, missing, Math.floor(sim.res[res]));
+      sim.res[res] -= take;
+      b.inTransit[res] = (b.inTransit[res] || 0) + take;
+      const src = sim.sinkOf(res);
+      const [sx, sz] = sim.doorOf(src);
+      const [wx, wz] = workPoint(sim, b);
+      const load = { planks: 'planks', stone: 'stone', logs: 'log', tools: 'sack' }[res];
+      return task([
+        go(sx, sz),
+        doit(() => { v.load = load; v.carry = { res, n: take, to: b.id }; }),
+        go(wx, wz),
+        doit(() => {
+          if (!sim.buildings.includes(b)) return false;
+          b.inTransit[res] -= take;
+          b.delivered[res] = (b.delivered[res] || 0) + take;
+          v.load = null; v.carry = null;
+        }),
+      ]);
+    }
+    const missingAny = needs.some(([r, n]) => (b.delivered[r] || 0) < n);
+    if (missingAny) continue;
+    const [wx, wz] = workPoint(sim, b);
+    const fx = b.ring ? wx + Math.cos(b.ring.cur || 0) : b.x, fz = b.ring ? wz : b.z;
+    return task([
+      go(wx, wz),
+      work(3.5, b.stage === 0 ? 'pick' : 'hammer', b.stage === 0 ? 'pick' : 'hammer', [fx, fz], (dt) => sim.addWork(b, dt)),
+    ]);
+  }
+  return null;
+}
+
+function workPoint(sim, b) {
+  if (b.ring) {
+    const segs = b.ring.segs;
+    const frac = Math.min(0.999, (b.stage + b.work / sim.workNeeded(b)) / 5);
+    const s = segs[Math.floor(frac * segs.length)];
+    const dx = s.x - b.ring.cx, dz = s.z - b.ring.cz, L = Math.hypot(dx, dz) || 1;
+    return [s.x - (dx / L) * 2, s.z - (dz / L) * 2];
+  }
+  if (b.type === 'bridge') {
+    const side = sim.rng() < 0.5 ? 1 : -1;
+    return sim.toWorld(b, 0, side * (b.d / 2 + 0.5));
+  }
+  const side = Math.floor(sim.rng() * 4);
+  const off = (sim.rng() - 0.5) * 0.8;
+  const pts = [[off * b.w, b.d / 2 + 1.2], [off * b.w, -b.d / 2 - 1.2], [b.w / 2 + 1.2, off * b.d], [-b.w / 2 - 1.2, off * b.d]];
+  return sim.toWorld(b, pts[side][0], pts[side][1]);
+}
+
+const JOBS = {
+  builder: builderTask,
+  woodcutter: (s, v) => woodcutterTask(s, v),
+  quarrier: (s, v) => quarryTask(s, v),
+  sawyer: (s, v) => sawyerTask(s, v),
+  smith: smithTask,
+  fisher: fisherTask,
+  hunter: hunterTask,
+  farmer: farmerTask,
+  shepherd: shepherdTask,
+  settler: (s, v) => builderTask(s, v) || woodcutterTask(s, v),
+};
+
+export { DEFS };

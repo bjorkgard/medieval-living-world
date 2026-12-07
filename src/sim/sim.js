@@ -1,0 +1,827 @@
+// Agent-based village simulation. Pure JS (no three.js) so it runs headless in tests.
+import { mulberry32, clamp, pick } from '../core/rng.js';
+import { generateWorld, bucketOf, BUCKET, BN } from '../world/worldgen.js';
+import { N, CELL, HALF, WATER_DEEP, WATER_RIVER } from '../world/terrain.js';
+import { Roads, ROAD_WEAR } from './roads.js';
+import { Pathfinder } from './pathfind.js';
+import {
+  DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F,
+} from './defs.js';
+import { updateVillager, abortTask } from './villagers.js';
+import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
+
+export { SEASON, DAY, YEAR, SEASONS, STAGES };
+const NN = N * N;
+const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
+const MAX_POP = 90;
+
+export function createSimulation(seed) {
+  return new Sim(seed);
+}
+
+export class Sim {
+  constructor(seed) {
+    this.seed = seed;
+    this.rng = mulberry32(seed);
+    const w = generateWorld(this.rng);
+    Object.assign(this, w);
+    this.t = DAY * 0.28;
+    this.roads = new Roads();
+    this.occ = new Int32Array(NN);
+    this.reserved = new Uint8Array(NN); // 1 field, 2 pen, 3 wall ring
+    this.bridgeH = new Float32Array(NN).fill(NaN);
+    this.extraCost = new Float32Array(NN);
+    this.pf = new Pathfinder((k) => this.costAt(k));
+    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4 };
+    this.buildings = [];
+    this.villagers = [];
+    this.fields = [];
+    this.boats = [];
+    this.nextId = 1;
+    this.felledTrees = 0;
+    this.dirtyTrees = new Set();
+    this.terrainDirty = [];
+    this.log = [];
+    this.toasts = [];
+    this.snow = 0;
+    this.weather = { kind: 'clear', cloud: 0.25, precip: 0, target: { cloud: 0.25, precip: 0 }, timer: DAY * 0.8 };
+    this.wind = 0.4;
+    this.festival = 0;
+    this.harsh = false;
+    this.hunger = false;
+    this.center = { x: this.site.x, z: this.site.z };
+    this.plannerT = 0;
+    this.lastDay = this.dayIndex();
+    this.lastSeason = this.seasonIndex();
+    this.lastYear = this.year();
+    this.popMilestone = 0;
+    this.usedNames = new Set();
+    this.setupCamp();
+    initAnimals(this);
+    this.addLog(`År ${START_YEAR}. Två nybyggare slår läger vid vattnet.`, true);
+  }
+
+  // ---------- calendar ----------
+  dayIndex() { return Math.floor(this.t / DAY); }
+  dayFrac() { return (this.t / DAY) % 1; }
+  seasonIndex() { return Math.floor(this.dayIndex() / DAYS_PER_SEASON) % 4; }
+  seasonFrac() { return ((this.t % SEASON) + SEASON) % SEASON / SEASON; }
+  year() { return START_YEAR + Math.floor(this.t / YEAR); }
+  dayOfSeason() { return (this.dayIndex() % DAYS_PER_SEASON) + 1; }
+  isNight() { const f = this.dayFrac(); return f < 0.23 || f > 0.79; }
+
+  // ---------- grid / cost ----------
+  costAt(k) {
+    if (this.occ[k] > 0) return Infinity;
+    const bh = this.bridgeH[k];
+    if (bh === bh) return 0.5; // bridge or pier (not NaN)
+    const w = this.terrain.water[k];
+    if (w === WATER_DEEP) return Infinity;
+    let c = 1 + this.terrain.slope[k] * 0.7 + (this.terrain.forest[k] > 0.05 ? 0.45 : 0) + this.extraCost[k];
+    if (w === WATER_RIVER) c += 7;
+    return c * (1 - 0.5 * this.roads.level(k));
+  }
+
+  groundY(x, z) {
+    const h = this.terrain.heightAt(x, z);
+    const k = this.terrain.cellOf(x, z);
+    if (k >= 0) {
+      const bh = this.bridgeH[k];
+      if (bh === bh && bh > h) return bh;
+    }
+    return h;
+  }
+
+  findPath(sx, sz, tx, tz) {
+    const cells = this.pf.find(sx, sz, tx, tz);
+    if (!cells) return null;
+    const pts = [[sx, sz]];
+    for (let i = 1; i < cells.length - 1; i++) pts.push(this.terrain.cellCenter(cells[i]));
+    pts.push([tx, tz]);
+    if (pts.length < 3) return pts;
+    // one pass of Chaikin smoothing for natural curves
+    const out = [pts[0]];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+      if (i > 0) out.push([ax * 0.75 + bx * 0.25, az * 0.75 + bz * 0.25]);
+      if (i < pts.length - 2) out.push([ax * 0.25 + bx * 0.75, az * 0.25 + bz * 0.75]);
+    }
+    out.push(pts[pts.length - 1]);
+    return out;
+  }
+
+  // ---------- geometry helpers ----------
+  toWorld(b, lx, lz) {
+    const c = Math.cos(b.rot), s = Math.sin(b.rot);
+    return [b.x + lx * c + lz * s, b.z - lx * s + lz * c];
+  }
+  rectCells(x, z, rot, w, d) {
+    const set = new Set();
+    const c = Math.cos(rot), s = Math.sin(rot);
+    for (let lz = -d / 2; lz <= d / 2 + 0.01; lz += 0.7)
+      for (let lx = -w / 2; lx <= w / 2 + 0.01; lx += 0.7) {
+        const k = this.terrain.cellOf(x + lx * c + lz * s, z - lx * s + lz * c);
+        if (k >= 0) set.add(k); else set.add(-1);
+      }
+    return set;
+  }
+  doorOf(b) {
+    return this.toWorld(b, 0, b.d / 2 + 1.3);
+  }
+
+  // ---------- buildings ----------
+  addBuilding(type, x, z, rot, stage = 0, extra = {}) {
+    const def = DEFS[type];
+    const b = {
+      id: this.nextId++, type, model: def.model || type, label: def.label, x, z, rot, w: def.w || 0, d: def.d || 0,
+      y: 0, stage, delivered: {}, inTransit: {}, work: 0, active: 0, occupants: [], initial: !!def.initial,
+      variant: this.rng(), startedT: this.t, cells: [], ...extra,
+    };
+    if (!def.ring && type !== 'bridge') {
+      const cells = [...this.rectCells(x, z, rot, b.w, b.d)].filter((k) => k >= 0);
+      let sum = 0;
+      for (const k of cells) sum += this.terrain.cellH[k];
+      b.y = Math.max(0.4, sum / cells.length);
+      this.terrainDirty.push(this.terrain.flatten(cells, b.y));
+      b.cells = cells;
+      const block = !def.walk;
+      for (const k of cells) {
+        if (block) this.occ[k] = b.id;
+        else this.reserved[k] = this.reserved[k] || 2;
+        if (type === 'pen') this.extraCost[k] = 3;
+      }
+      this.clearTrees(x, z, Math.hypot(b.w, b.d) / 2 + 4, b);
+    }
+    this.buildings.push(b);
+    return b;
+  }
+
+  clearTrees(x, z, r, rect) {
+    for (const tr of this.treesNear(x, z, r)) {
+      if (rect) {
+        const c = Math.cos(rect.rot), s = Math.sin(rect.rot);
+        const dx = tr.x - rect.x, dz = tr.z - rect.z;
+        const lx = dx * c - dz * s, lz = dx * s + dz * c;
+        if (Math.abs(lx) > rect.w / 2 + 3 || Math.abs(lz) > rect.d / 2 + 3.5) continue;
+      }
+      if (tr.state === 'gone' && !tr.stump) continue;
+      tr.state = 'gone';
+      tr.stump = false;
+      tr.reservedBy = 0;
+      this.dirtyTrees.add(tr.id);
+    }
+  }
+
+  treesNear(x, z, r) {
+    const out = [];
+    const b0 = Math.floor((x - r + HALF) / BUCKET), b1 = Math.floor((x + r + HALF) / BUCKET);
+    const c0 = Math.floor((z - r + HALF) / BUCKET), c1 = Math.floor((z + r + HALF) / BUCKET);
+    for (let j = Math.max(0, c0); j <= Math.min(BN - 1, c1); j++)
+      for (let i = Math.max(0, b0); i <= Math.min(BN - 1, b1); i++)
+        for (const tr of this.buckets[j * BN + i]) if (Math.hypot(tr.x - x, tr.z - z) <= r) out.push(tr);
+    return out;
+  }
+
+  findTree(x, z) {
+    for (let r = 24; r <= 200; r += 24) {
+      let best = null, bd = Infinity;
+      for (const tr of this.treesNear(x, z, r)) {
+        if (tr.state !== 'standing' || tr.reservedBy) continue;
+        const dc = Math.hypot(tr.x - this.center.x, tr.z - this.center.z);
+        if (dc < 12) continue;
+        const k = this.terrain.cellOf(tr.x, tr.z);
+        if (this.reserved[k] === 3) continue;
+        const d = Math.hypot(tr.x - x, tr.z - z) + (tr.type === 0 ? 0 : 3);
+        if (d < bd) { bd = d; best = tr; }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
+  markTree(tr) { this.dirtyTrees.add(tr.id); }
+
+  complete(type) { return this.buildings.find((b) => b.model === type && b.stage === 5); }
+  completeAll(type) { return this.buildings.filter((b) => b.model === type && b.stage === 5); }
+  byId(id) { return this.buildings.find((b) => b.id === id); }
+
+  // Where a resource is picked up / delivered.
+  sinkOf(res) {
+    if (res === 'logs' || res === 'planks') return this.complete('sawmill') || this.complete('sawpit') || this.stockpile;
+    if (res === 'food') return this.complete('farm') || this.stockpile;
+    return this.stockpile;
+  }
+
+  stageNeeds(b) {
+    const def = DEFS[b.type];
+    return b.stage < 4 && def.stages ? def.stages[b.stage] : [];
+  }
+  workNeeded(b) {
+    return DEFS[b.type].work * STAGE_WORK[b.stage] * (b.type === 'bridge' ? 1 : 1);
+  }
+  stageReady(b) {
+    return this.stageNeeds(b).every(([r, n]) => (b.delivered[r] || 0) >= n);
+  }
+  addWork(b, dt) {
+    if (b.stage >= 5) return;
+    b.work += dt;
+    if (b.work >= this.workNeeded(b)) {
+      b.work = 0;
+      b.delivered = {};
+      b.stage++;
+      if (b.stage === 5) this.onComplete(b);
+    }
+  }
+
+  onComplete(b) {
+    b.doneT = this.t;
+    const big = !['house'].includes(b.type);
+    this.addLog(b.type === 'house' ? 'Ett nytt hus står färdigt.' : `${b.label} står färdig.`, big);
+    if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
+    if (b.model === 'farm') this.makeFieldsLive(b);
+    if (b.model === 'pen') spawnSheep(this, b);
+    if (b.type === 'market') for (const k of b.cells) this.roads.cobble[k] = 1;
+    if (b.ring) this.applyRing(b);
+    if (b.type === 'stonewall') {
+      const pal = this.buildings.find((x) => x.type === 'palisade');
+      if (pal) this.buildings.splice(this.buildings.indexOf(pal), 1);
+    }
+    if (b.type === 'bridge') for (const k of b.cells) this.bridgeH[k] = b.deck;
+    if (HOME_TYPES.has(b.type)) this.rehouse();
+  }
+
+  homeCapacity() {
+    let c = 0;
+    for (const b of this.buildings) if (b.stage === 5 && DEFS[b.type].cap) c += DEFS[b.type].cap;
+    return c;
+  }
+
+  rehouse() {
+    const homes = this.buildings.filter((b) => b.stage === 5 && DEFS[b.type].cap && b.type !== 'tent');
+    const tent = this.buildings.find((b) => b.type === 'tent');
+    for (const v of this.villagers) {
+      const h = this.byId(v.home);
+      if (h && h.type !== 'tent') continue;
+      const free = homes.find((x) => x.occupants.length < DEFS[x.type].cap);
+      if (!free) continue;
+      if (h) h.occupants = h.occupants.filter((id) => id !== v.id);
+      free.occupants.push(v.id);
+      v.home = free.id;
+    }
+    if (tent && tent.occupants.length === 0 && homes.length >= 1) {
+      this.buildings.splice(this.buildings.indexOf(tent), 1);
+      for (const k of tent.cells) if (this.occ[k] === tent.id) this.occ[k] = 0;
+    }
+  }
+
+  // ---------- placement ----------
+  plotCheck(type, x, z, rot) {
+    const def = DEFS[type];
+    const margin = def.walk ? 1 : 1.8;
+    const cells = this.rectCells(x, z, rot, def.w + margin * 2, def.d + margin * 2);
+    let lo = Infinity, hi = -Infinity, wear = 0;
+    const T = this.terrain;
+    for (const k of cells) {
+      if (k < 0 || this.occ[k] || this.reserved[k] || T.water[k] || this.bridgeH[k] === this.bridgeH[k]) return null;
+      if (T.waterDist[k] < 2) return null;
+      const h = T.cellH[k];
+      lo = Math.min(lo, h); hi = Math.max(hi, h);
+      wear += this.roads.wear[k];
+    }
+    if (hi - lo > (def.w > 11 ? 4.5 : 3.2) || lo < 0.5) return null;
+    const door = this.toWorld({ x, z, rot }, 0, def.d / 2 + 1.5);
+    const dk = T.cellOf(door[0], door[1]);
+    if (dk < 0 || this.occ[dk] || T.water[dk]) return null;
+    const trees = this.treesNear(x, z, Math.max(def.w, def.d) / 2 + 1).filter((t) => t.state === 'standing').length;
+    return { range: hi - lo, wear, trees, h: (lo + hi) / 2 };
+  }
+
+  findPlot(type) {
+    const def = DEFS[type];
+    const P = this.villagers.length;
+    const c = this.center;
+    const maxR = clamp(24 + P * 2.4, 28, 150);
+    const T = this.terrain;
+    let best = null, bs = Infinity;
+    const shore = def.site === 'shore' ? this.shoreCells(c, 120) : null;
+    for (let i = 0; i < 700; i++) {
+      let x, z, rot;
+      if (shore) {
+        if (!shore.length) return null;
+        [x, z] = T.cellCenter(pick(this.rng, shore));
+        const g = this.waterGrad(x, z);
+        rot = Math.atan2(-g[0], -g[1]);
+        x -= g[0] * 1.5; z -= g[1] * 1.5;
+      } else {
+        let r0 = 8, r1 = maxR;
+        if (def.site === 'center') r1 = Math.max(18, maxR * 0.6);
+        if (def.site === 'high') { r0 = 25; r1 = Math.max(70, maxR); }
+        if (def.site === 'forest') { r0 = 14; r1 = maxR + 15; }
+        const a = this.rng() * Math.PI * 2, r = r0 + Math.sqrt(this.rng()) * (r1 - r0);
+        x = c.x + Math.cos(a) * r; z = c.z + Math.sin(a) * r;
+        rot = Math.atan2(c.x - x, c.z - z) + (this.rng() - 0.5) * 0.5;
+        if (def.site === 'road') {
+          const g = this.roadDir(x, z);
+          if (g) rot = g;
+        }
+      }
+      const chk = this.plotCheck(type, x, z, rot);
+      if (!chk) continue;
+      const dist = Math.hypot(x - c.x, z - c.z);
+      let score = dist + chk.range * 5 + chk.trees * 0.8 + chk.wear * 0.06 + this.rng() * 6;
+      if (def.site === 'high') score += dist * 0.3 - chk.h * 4;
+      if (def.site === 'forest') score -= this.forestCount(x, z) * 0.6 - dist * 0.5;
+      if (def.site === 'road') score -= Math.min(60, this.wearAround(x, z, 7)) * 0.4;
+      if (def.site === 'open') score += chk.trees * 1.5;
+      if (type === 'house') score += this.crowding(x, z) * 2;
+      if (score < bs) { bs = score; best = { x, z, rot }; }
+    }
+    return best;
+  }
+
+  shoreCells(c, R) {
+    const T = this.terrain, out = [];
+    for (let k = 0; k < NN; k++) {
+      if (T.waterDist[k] !== 3 || T.water[k] || this.occ[k] || this.reserved[k]) continue;
+      const [x, z] = T.cellCenter(k);
+      const d = Math.hypot(x - c.x, z - c.z);
+      if (d < R && d > 12) out.push(k);
+    }
+    // keep only spots facing deep water (lake or sea, so the boat has room)
+    return out.filter((k) => {
+      const [x, z] = T.cellCenter(k);
+      const g = this.waterGrad(x, z);
+      let deep = 0;
+      for (let s = 8; s <= 26; s += 3) {
+        const kk = T.cellOf(x + g[0] * s, z + g[1] * s);
+        if (kk >= 0 && T.water[kk] === WATER_DEEP && T.cellH[kk] < -0.8) deep++;
+      }
+      return deep >= 5;
+    });
+  }
+
+  // unit vector pointing toward nearest water
+  waterGrad(x, z) {
+    const T = this.terrain;
+    const wd = (dx, dz) => { const k = T.cellOf(x + dx, z + dz); return k < 0 ? 255 : T.waterDist[k]; };
+    let gx = wd(4, 0) - wd(-4, 0), gz = wd(0, 4) - wd(0, -4);
+    const L = Math.hypot(gx, gz) || 1;
+    return [-gx / L, -gz / L];
+  }
+
+  roadDir(x, z) {
+    let best = 0, bk = -1;
+    for (let dz = -10; dz <= 10; dz += 2)
+      for (let dx = -10; dx <= 10; dx += 2) {
+        const k = this.terrain.cellOf(x + dx, z + dz);
+        if (k >= 0 && this.roads.wear[k] > best) { best = this.roads.wear[k]; bk = k; }
+      }
+    if (bk < 0 || best < 10) return null;
+    const [rx, rz] = this.terrain.cellCenter(bk);
+    return Math.atan2(rx - x, rz - z);
+  }
+  wearAround(x, z, r) {
+    let s = 0;
+    for (let dz = -r; dz <= r; dz += 2) for (let dx = -r; dx <= r; dx += 2) {
+      const k = this.terrain.cellOf(x + dx, z + dz);
+      if (k >= 0) s += this.roads.wear[k];
+    }
+    return s / 10;
+  }
+  forestCount(x, z) {
+    return this.treesNear(x, z, 35).filter((t) => t.state === 'standing').length / 4;
+  }
+  crowding(x, z) {
+    let n = 0;
+    for (const b of this.buildings) if (Math.hypot(b.x - x, b.z - z) < 14) n++;
+    return n;
+  }
+
+  setupCamp() {
+    const s = this.site;
+    const g = this.waterGrad(s.x, s.z);
+    const face = Math.atan2(g[0], g[1]);
+    this.campfire = { x: s.x, z: s.z, y: this.terrain.heightAt(s.x, s.z) };
+    this.extraCost[this.terrain.cellOf(s.x, s.z)] = 6;
+    const side = [Math.cos(face), -Math.sin(face)];
+    const tent = this.addBuilding('tent', s.x + side[0] * 6 - g[0] * 2, s.z + side[1] * 6 - g[1] * 2, face + Math.PI * 0.85, 5);
+    this.stockpile = this.addBuilding('stockpile', s.x - side[0] * 8 - g[0] * 3, s.z - side[1] * 8 - g[1] * 3, face + Math.PI, 5);
+    this.campfire.y = this.terrain.heightAt(s.x, s.z);
+    for (let i = 0; i < 2; i++) {
+      const v = this.spawnVillager(s.x + (i ? 1.5 : -1.5), s.z + 1.2, i === 1);
+      v.home = tent.id;
+      tent.occupants.push(v.id);
+    }
+  }
+
+  spawnVillager(x, z, female) {
+    const names = female ? NAMES_F : NAMES_M;
+    let name = pick(this.rng, names);
+    for (let i = 0; i < 6 && this.usedNames.has(name); i++) name = pick(this.rng, names);
+    this.usedNames.add(name);
+    const v = {
+      id: this.nextId++, name, female, x, z, heading: this.rng() * 6.28, job: 'settler', home: 0, task: null, wait: 0,
+      anim: 'idle', load: null, tool: null, visible: true, inBoat: 0, carry: null, look: this.rng(), speed: 2.5 + this.rng() * 0.4,
+      cell: -1, animT: 0,
+    };
+    this.villagers.push(v);
+    return v;
+  }
+
+  // ---------- fields ----------
+  planFields(farm) {
+    const fw = 16, fd = 11;
+    const slots = [
+      [-(farm.w / 2 + fw / 2 + 3), -2], [farm.w / 2 + fw / 2 + 3, -2], [0, -(farm.d / 2 + fd / 2 + 3)],
+      [-(farm.w / 2 + fw / 2 + 3), -(fd + 6)], [farm.w / 2 + fw / 2 + 3, -(fd + 6)], [0, -(farm.d / 2 + fd * 1.5 + 6)],
+      [-(fw + farm.w / 2 + fw / 2 + 6), -2], [fw + farm.w / 2 + fw / 2 + 6, -2],
+    ];
+    const T = this.terrain;
+    farm.fields = [];
+    for (const [lx, lz] of slots) {
+      if (farm.fields.length >= 3) break;
+      const [x, z] = this.toWorld(farm, lx, lz);
+      const cells = this.rectCells(x, z, farm.rot, fw, fd);
+      let ok = true, lo = Infinity, hi = -Infinity;
+      for (const k of cells) {
+        if (k < 0 || this.occ[k] || this.reserved[k] || T.water[k] || T.waterDist[k] < 2) { ok = false; break; }
+        lo = Math.min(lo, T.cellH[k]); hi = Math.max(hi, T.cellH[k]);
+      }
+      if (!ok || hi - lo > 4) continue;
+      const f = { id: this.nextId++, farm: farm.id, x, z, rot: farm.rot, w: fw, d: fd, state: 'grass', progress: 0, growth: 0, row: 0, rows: 5, live: false, cells: [...cells] };
+      for (const k of cells) { this.reserved[k] = 1; this.extraCost[k] = 1.5; }
+      this.clearTrees(x, z, Math.hypot(fw, fd) / 2 + 1, f);
+      this.fields.push(f);
+      farm.fields.push(f.id);
+    }
+  }
+  makeFieldsLive(farm) {
+    for (const f of this.fields) if (f.farm === farm.id) f.live = true;
+  }
+
+  // ---------- rings (palisade / wall) ----------
+  planRing(type) {
+    const pal = this.buildings.find((b) => b.type === 'palisade');
+    if (type === 'stonewall' && pal) {
+      const segs = pal.ring.segs.map((s) => ({ ...s }));
+      return { cx: pal.ring.cx, cz: pal.ring.cz, R: pal.ring.R, segs };
+    }
+    const core = this.buildings.filter((b) => !b.ring && b.type !== 'bridge' && b.model !== 'dock' && b.model !== 'pen' && b.type !== 'mill');
+    let cx = 0, cz = 0;
+    for (const b of core) { cx += b.x; cz += b.z; }
+    cx /= core.length; cz /= core.length;
+    let R = 0;
+    for (const b of core) R = Math.max(R, Math.hypot(b.x - cx, b.z - cz) + Math.max(b.w, b.d) / 2 + 6);
+    R = clamp(R, 34, 125);
+    const T = this.terrain;
+    const segs = [];
+    const n = Math.round((Math.PI * 2 * R) / 2.2);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const r = R + T.nA(Math.cos(a) * 2, Math.sin(a) * 2) * 3;
+      const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+      const k = T.cellOf(x, z);
+      if (k < 0 || T.water[k] || T.waterDist[k] < 1 || this.occ[k] || this.bridgeH[k] === this.bridgeH[k] || T.slope[k] > 2.4) continue;
+      let wear = 0;
+      for (let dz = -2; dz <= 2; dz += 2) for (let dx = -2; dx <= 2; dx += 2) {
+        const kk = T.cellOf(x + dx, z + dz);
+        if (kk >= 0) wear = Math.max(wear, this.roads.wear[kk]);
+      }
+      segs.push({ x, z, a, k, gate: wear > 14 });
+    }
+    // gates must be at least 2 segments wide: widen isolated gate segments
+    for (let i = 0; i < segs.length; i++) if (segs[i].gate && segs[(i + 1) % segs.length]) segs[(i + 1) % segs.length].gateEdge = true;
+    if (!segs.some((s) => s.gate) && segs.length) {
+      const e = this.entry;
+      let bi = 0, bd = Infinity;
+      segs.forEach((s, i) => { const d = Math.hypot(s.x - e.x, s.z - e.z); if (d < bd) { bd = d; bi = i; } });
+      segs[bi].gate = true;
+    }
+    return { cx, cz, R, segs };
+  }
+  applyRing(b) {
+    for (const s of b.ring.segs) {
+      if (s.gate || s.gateEdge) continue;
+      if (!this.occ[s.k]) this.extraCost[s.k] += 25;
+      this.reserved[s.k] = 3;
+    }
+  }
+
+  // ---------- bridges ----------
+  planBridge() {
+    if (this.buildings.some((b) => b.type === 'bridge' && b.stage < 5)) return;
+    const T = this.terrain;
+    let bk = -1, bw = 6;
+    for (let k = 0; k < NN; k++) {
+      if (T.water[k] !== WATER_RIVER || this.bridgeH[k] === this.bridgeH[k]) continue;
+      if (this.roads.wear[k] > bw) { bw = this.roads.wear[k]; bk = k; }
+    }
+    if (bk < 0) return;
+    const [x, z] = T.cellCenter(bk);
+    if (this.buildings.some((b) => b.type === 'bridge' && Math.hypot(b.x - x, b.z - z) < 30)) return;
+    const [dx, dz] = T.riverDirAt(x, z);
+    const px = -dz, pz = dx;
+    const edge = (sgn) => {
+      for (let s = 0; s < 26; s += 0.5) {
+        const ex = x + px * s * sgn, ez = z + pz * s * sgn;
+        const k = T.cellOf(ex, ez);
+        if (k < 0) return null;
+        if (!T.water[k] && T.cellH[k] > 0.25) return [ex + px * sgn * 1.5, ez + pz * sgn * 1.5];
+      }
+      return null;
+    };
+    const a = edge(1), c = edge(-1);
+    if (!a || !c) return;
+    const L = Math.hypot(a[0] - c[0], a[1] - c[1]);
+    const mx = (a[0] + c[0]) / 2, mz = (a[1] + c[1]) / 2;
+    const deck = Math.max(T.heightAt(a[0], a[1]), T.heightAt(c[0], c[1]), 0.6) + 0.35;
+    const rot = Math.atan2(px, pz);
+    const b = this.addBuilding('bridge', mx, mz, rot, 0, { w: 3.4, d: L, deck, y: deck });
+    b.cells = [...this.rectCells(mx, mz, rot, 2.4, L + 1)].filter((k) => k >= 0);
+    this.addLog('Bygget av en bro över ån har påbörjats.', true);
+  }
+
+  // ---------- planner ----------
+  planner() {
+    const P = this.villagers.length;
+    const active = this.buildings.filter((b) => b.stage < 5);
+    const maxProjects = 1 + Math.floor(P / 7);
+    if (active.length < maxProjects) {
+      const cap = this.homeCapacity();
+      const housesBuilding = active.filter((b) => b.type === 'house').length;
+      const cands = [];
+      if (cap - P < 2 + (P > 10 ? 2 : 0) && housesBuilding < 1 + (P >= 14 ? 1 : 0) && P < MAX_POP) cands.push({ type: 'house', prio: cap <= P ? 9.5 : 8 });
+      for (const m of MILESTONES) {
+        if (m.minPop > P) continue;
+        if (this.buildings.filter((b) => b.type === m.type).length >= m.max) continue;
+        if (m.needs && !this.complete(m.needs)) continue;
+        if (m.type === 'palisade' && this.buildings.some((b) => b.type === 'stonewall')) continue;
+        cands.push({ type: m.type, prio: m.prio });
+      }
+      cands.sort((a, b) => b.prio - a.prio);
+      for (const c of cands) {
+        if (this.startProject(c.type)) break;
+      }
+    }
+    if (this.dayIndex() % 1 === 0) this.planBridge();
+  }
+
+  startProject(type) {
+    const def = DEFS[type];
+    let b;
+    if (def.ring) {
+      const ring = this.planRing(type);
+      if (ring.segs.length < 10) return false;
+      b = this.addBuilding(type, ring.cx, ring.cz, 0, 0, { ring });
+    } else {
+      const p = this.findPlot(type);
+      if (!p) return false;
+      b = this.addBuilding(type, p.x, p.z, p.rot, 0);
+      if (b.model === 'farm') this.planFields(b);
+      if (b.model === 'dock') this.planPier(b);
+    }
+    if (type !== 'house') this.addLog(`Bygget av ${def.label.toLowerCase()} har påbörjats.`);
+    return true;
+  }
+
+  planPier(b) {
+    const T = this.terrain;
+    const back = [-Math.sin(b.rot), -Math.cos(b.rot)];
+    const [sx, sz] = this.toWorld(b, 0, -b.d / 2);
+    let len = 4;
+    for (; len < 16; len += 1) {
+      const k = T.cellOf(sx + back[0] * len, sz + back[1] * len);
+      if (k >= 0 && T.cellH[k] < -1.2) break;
+    }
+    b.pierLen = len;
+    b.pierStart = [sx, sz];
+    const side = [back[1], -back[0]];
+    const tip = [sx + back[0] * (len - 1), sz + back[1] * (len - 1)];
+    b.moors = [1, -1].map((g) => [tip[0] + side[0] * 1.9 * g, tip[1] + side[1] * 1.9 * g]);
+    b.moor = [sx + back[0] * (len + 1.6), sz + back[1] * (len + 1.6)];
+    b.pierEnd = [sx + back[0] * (len - 0.5), sz + back[1] * (len - 0.5)];
+    const deck = Math.max(0.55, b.y + 0.1 - 0.3);
+    b.deck = deck;
+    for (let s = 0; s <= len; s += 0.7) {
+      const k = T.cellOf(sx + back[0] * s, sz + back[1] * s);
+      if (k >= 0 && !this.occ[k]) this.bridgeH[k] = deck;
+    }
+  }
+
+  assignJobs() {
+    const P = this.villagers.length;
+    const projects = this.buildings.filter((b) => b.stage < 5).length;
+    const season = this.seasonIndex();
+    const docks = this.completeAll('dock').length;
+    const farms = this.completeAll('farm');
+    const fields = this.fields.filter((f) => f.live).length;
+    const pens = this.completeAll('pen').length;
+    const sawmill = this.complete('sawmill') || this.complete('sawpit');
+    const foodLow = this.res.food < P * 4;
+    const want = [];
+    const add = (job, n) => { if (n > 0) want.push([job, n]); };
+    add('builder', projects ? clamp(projects * 2, 1, Math.max(1, Math.round(P * 0.38))) : 0);
+    add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
+    add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
+    const foodSlots = [
+      ['fisher', docks * 2],
+      ['farmer', season === 3 ? 0 : season === 1 ? Math.ceil(fields / 2) : fields],
+      ['hunter', P >= 3 ? 1 + (P >= 16) : 0],
+      ['shepherd', pens],
+    ];
+    let foodWant = Math.ceil(P / 2.6) + (foodLow ? 2 : 0);
+    for (const [job, slots] of foodSlots) {
+      const n = Math.min(slots, foodWant);
+      add(job, n);
+      foodWant -= n;
+    }
+    add('quarrier', P >= 3 ? 1 + (P >= 12) + (P >= 26) : 0);
+    add('smith', this.complete('smithy') ? 1 : 0);
+    // priority-truncated quotas, then stable assignment (keep current job if still wanted)
+    let left = P;
+    for (const w of want) { w[1] = Math.min(w[1], left); left -= w[1]; }
+    const pool = new Set(this.villagers);
+    const count = new Map();
+    for (const [job, n] of want) {
+      let c = 0;
+      for (const v of pool) if (c < n && v.job === job) { pool.delete(v); c++; }
+      count.set(job, c);
+    }
+    for (const [job, n] of want) {
+      for (const v of pool) {
+        if ((count.get(job) || 0) >= n) break;
+        v.job = job; pool.delete(v);
+        count.set(job, (count.get(job) || 0) + 1);
+      }
+    }
+    const free = [...pool];
+    for (const v of free) v.job = projects ? 'builder' : 'woodcutter';
+  }
+
+  // ---------- population ----------
+  arrivals() {
+    const P = this.villagers.length;
+    if (P >= MAX_POP) return;
+    const free = this.homeCapacity() - P;
+    if (free < 1 || this.res.food < P * 1.5 || this.hunger) return;
+    const p = this.seasonIndex() === 3 ? 0.25 : 0.75;
+    if (this.rng() > p) return;
+    const n = free >= 2 && this.rng() < 0.45 ? 2 : 1;
+    const e = this.entry;
+    const names = [];
+    for (let i = 0; i < n; i++) {
+      const v = this.spawnVillager(e.x + (this.rng() - 0.5) * 3, e.z + (this.rng() - 0.5) * 3, this.rng() < 0.45);
+      const home = this.buildings.find((b) => b.stage === 5 && DEFS[b.type].cap && b.occupants.length < DEFS[b.type].cap);
+      if (home) { home.occupants.push(v.id); v.home = home.id; }
+      v.arriving = true;
+      names.push(v.name);
+    }
+    this.addLog(n === 2 ? `${names[0]} och ${names[1]} kommer vandrande längs vägen.` : `${names[0]} kommer vandrande längs vägen.`);
+    const P2 = this.villagers.length;
+    const ms = [5, 10, 15, 20, 30, 40, 50, 60, 75];
+    for (const m of ms) if (P2 >= m && this.popMilestone < m) {
+      this.popMilestone = m;
+      this.addLog(`Byn har nu ${P2} invånare!`, true);
+    }
+  }
+
+  // ---------- daily / seasonal ----------
+  daily() {
+    const P = this.villagers.length;
+    this.res.food -= P * 0.4 * (this.harsh ? 1.5 : 1);
+    if (this.res.food < 0) {
+      this.res.food = 0;
+      if (!this.hunger) this.addLog('Matförråden är tomma – byn hungrar.', true);
+      this.hunger = true;
+    } else if (this.res.food > P * 1.5) this.hunger = false;
+    const canPave = !!this.complete('market') || P >= 22;
+    const R = 30 + P * 1.6;
+    this.roads.daily(canPave && this.res.stone > 4, (k) => {
+      const [x, z] = this.terrain.cellCenter(k);
+      return Math.hypot(x - this.center.x, z - this.center.z) < R;
+    });
+    this.arrivals();
+    // sheep breed in spring
+    if (this.seasonIndex() === 0) for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < 8 && this.rng() < 0.5) spawnSheep(this, pen, 1);
+    if (this.festival > 0) this.festival--;
+  }
+
+  onSeason(s) {
+    const msgs = ['Våren har kommit. Isen släpper och marken tinar.', 'Sommaren är här.', 'Hösten färgar skogen.', 'Vintern sänker sig över byn.'];
+    this.addLog(msgs[s]);
+    this.harsh = false;
+    const P = this.villagers.length;
+    const r = this.rng();
+    if (s === 1 && P >= 5 && r < 0.55) { this.festival = 1; this.addLog('Midsommarfest! Byborna dansar kring stången.', true); }
+    if (s === 2 && this.complete('farm') && r < 0.4) { this.festival = 1; this.addLog('Skördefest – brödet räcker länge i år.', true); this.res.food += 10; }
+    if (s === 3 && r < 0.3) { this.harsh = true; this.addLog('En sträng vinter – kölden biter och maten tar slut fortare.', true); }
+    if ((s === 0 || s === 1) && P >= 6 && this.rng() < 0.3) {
+      this.res.iron += 3; this.res.tools += 2;
+      this.addLog('En vandrande köpman byter järn och verktyg mot pälsar.', true);
+    }
+    if (s === 3) for (const f of this.fields) if (f.state !== 'grass' && f.state !== 'plowed') { f.state = 'grass'; f.growth = 0; f.progress = 0; f.row = 0; }
+  }
+
+  updateWeather(dt) {
+    const w = this.weather;
+    w.timer -= dt;
+    if (w.timer <= 0) {
+      w.timer = DAY * (0.5 + this.rng() * 1.2);
+      const s = this.seasonIndex();
+      const r = this.rng();
+      const wet = [0.25, 0.15, 0.35, 0.4][s] * (this.harsh ? 1.5 : 1);
+      if (r < wet) { w.kind = s === 3 ? 'snow' : 'rain'; w.target = { cloud: 0.85, precip: 0.5 + this.rng() * 0.5 }; }
+      else if (r < wet + 0.3) { w.kind = 'cloudy'; w.target = { cloud: 0.6, precip: 0 }; }
+      else { w.kind = 'clear'; w.target = { cloud: 0.1 + this.rng() * 0.25, precip: 0 }; }
+      this.wind = 0.2 + this.rng() * (w.kind === 'clear' ? 0.5 : 1);
+    }
+    const k = Math.min(1, dt * 0.08);
+    w.cloud += (w.target.cloud - w.cloud) * k;
+    w.precip += (w.target.precip - w.precip) * k;
+    if (this.seasonIndex() !== 3 && w.kind === 'snow') w.kind = 'rain';
+    const s = this.seasonIndex();
+    if (s === 3) this.snow = Math.min(1, this.snow + dt * (0.006 + (w.kind === 'snow' ? w.precip * 0.035 : 0)) * (this.harsh ? 1.5 : 1));
+    else this.snow = Math.max(0, this.snow - dt * (s === 0 ? 0.016 : 0.05));
+  }
+
+  updateFields(dt) {
+    const s = this.seasonIndex();
+    for (const f of this.fields) {
+      if (f.state === 'sown' || f.state === 'growing') {
+        if (s === 3) continue;
+        f.state = 'growing';
+        f.growth = Math.min(1, f.growth + dt / (SEASON * 0.95));
+        if (f.growth >= 1) f.state = 'ripe';
+      }
+    }
+  }
+
+  updateTrees(dt) {
+    this.treeTick = (this.treeTick || 0) + dt;
+    if (this.treeTick < 2) return;
+    const step = this.treeTick;
+    this.treeTick = 0;
+    for (const tr of this.trees) {
+      if (tr.state === 'sapling') {
+        const g0 = tr.growth;
+        tr.growth = Math.min(1, tr.growth + step / (YEAR * 1.6));
+        if (tr.growth >= 1) tr.state = 'standing';
+        if (Math.floor(g0 * 20) !== Math.floor(tr.growth * 20) || tr.state === 'standing') this.markTree(tr);
+      }
+      if (tr.stump) {
+        tr.stumpAge = (tr.stumpAge || 0) + step;
+        if (tr.stumpAge > YEAR * 4) { tr.stump = false; this.markTree(tr); }
+      }
+    }
+  }
+
+  addLog(msg, toast = false) {
+    const entry = { t: this.t, year: this.year(), season: SEASONS[this.seasonIndex()], msg };
+    this.log.push(entry);
+    if (this.log.length > 60) this.log.shift();
+    if (toast) this.toasts.push(entry);
+  }
+
+  update(dt) {
+    this.t += dt;
+    const day = this.dayIndex();
+    if (day !== this.lastDay) { this.lastDay = day; this.daily(); }
+    const s = this.seasonIndex();
+    if (s !== this.lastSeason) { this.lastSeason = s; this.onSeason(s); }
+    const y = this.year();
+    if (y !== this.lastYear) { this.lastYear = y; this.addLog(`År ${y} har börjat.`); }
+    this.plannerT -= dt;
+    if (this.plannerT <= 0) {
+      this.plannerT = 2;
+      this.planner();
+      this.assignJobs();
+      this.updateCenter();
+    }
+    this.updateWeather(dt);
+    this.updateFields(dt);
+    this.updateTrees(dt);
+    for (const b of this.buildings) if (b.active > 0) b.active -= dt;
+    for (const v of this.villagers) updateVillager(this, v, dt);
+    updateAnimals(this, dt);
+  }
+
+  updateCenter() {
+    const m = this.complete('market');
+    if (m) { this.center = { x: m.x, z: m.z }; return; }
+  }
+
+  snapshot() {
+    return {
+      year: this.year(),
+      season: SEASONS[this.seasonIndex()],
+      day: this.dayOfSeason(),
+      population: this.villagers.length,
+      buildings: this.buildings.map((b) => ({ type: b.type, stage: STAGES[b.stage], ...(b.initial ? { initial: true } : {}) })),
+      felledTrees: this.felledTrees,
+      roadCells: this.roads.count(),
+      resources: { ...this.res },
+    };
+  }
+}
+
+export { abortTask, ROAD_WEAR };

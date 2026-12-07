@@ -1,0 +1,176 @@
+// Sky dome (gradient, sun, moon, stars, drifting clouds), sun/moon light with camera-following shadows, fog.
+import * as THREE from 'three';
+import { smoothstep, lerp } from '../core/rng.js';
+
+const VERT = /* glsl */ `
+  varying vec3 vDir;
+  void main() {
+    vDir = position;
+    vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position = p.xyww;
+  }
+`;
+const FRAG = /* glsl */ `
+  uniform vec3 uTop, uHor, uSunDir, uMoonDir, uSunCol;
+  uniform float uNight, uCloud, uTime, uSunVis;
+  varying vec3 vDir;
+  float sHash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+  float sHash2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float sNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+    return mix(mix(sHash2(i), sHash2(i+vec2(1,0)), f.x), mix(sHash2(i+vec2(0,1)), sHash2(i+vec2(1,1)), f.x), f.y); }
+  float sFbm(vec2 p){ float s=0.0, a=0.5; for(int i=0;i<5;i++){ s+=a*sNoise(p); p*=2.07; a*=0.5; } return s; }
+  void main() {
+    vec3 d = normalize(vDir);
+    float y = d.y;
+    vec3 col = mix(uHor, uTop, pow(clamp(y, 0.0, 1.0), 0.42));
+    col = mix(col, uHor * 0.75, smoothstep(0.0, -0.25, y));
+    float sd = max(dot(d, uSunDir), 0.0);
+    col += uSunCol * (pow(sd, 6.0) * 0.22 + pow(sd, 48.0) * 0.5) * (1.0 - uCloud * 0.6) * uSunVis;
+    col += uSunCol * smoothstep(0.99955, 0.99975, sd) * 14.0 * (1.0 - uCloud * 0.95) * uSunVis;
+    float md = dot(d, uMoonDir);
+    float moon = smoothstep(0.99935, 0.9996, md);
+    vec3 mp = d - uMoonDir;
+    float craters = sNoise(mp.xy * 900.0) * 0.25 + 0.75;
+    col += vec3(0.85, 0.88, 0.95) * moon * craters * uNight * (1.0 - uCloud * 0.8) * 1.6;
+    col += vec3(0.35, 0.42, 0.6) * pow(max(md, 0.0), 60.0) * uNight * 0.25;
+    // stars
+    vec3 sp = d * 260.0;
+    vec3 cell = floor(sp);
+    float h = sHash(cell);
+    float tw = 0.6 + 0.4 * sin(uTime * (2.0 + h * 5.0) + h * 40.0);
+    float star = step(0.9975, h) * smoothstep(0.45, 0.1, length(fract(sp) - 0.5)) * tw;
+    col += vec3(0.9, 0.92, 1.0) * star * uNight * (1.0 - uCloud) * smoothstep(0.02, 0.25, y) * 1.4;
+    // clouds on a virtual plane
+    if (y > 0.0) {
+      vec2 cp = d.xz / (y + 0.12) * 1.6;
+      vec2 drift = vec2(uTime * 0.012, uTime * 0.004);
+      float c = sFbm(cp * 0.55 + drift);
+      float cover = smoothstep(0.62 - uCloud * 0.45, 0.95 - uCloud * 0.35, c) * smoothstep(0.0, 0.18, y);
+      float shade = sFbm(cp * 0.55 + drift + uSunDir.xz * 0.06);
+      vec3 lit = mix(uHor * 1.05, vec3(1.0), 0.35) * (0.55 + 0.6 * (1.0 - uNight)) + uSunCol * pow(sd, 4.0) * 0.6 * uSunVis;
+      vec3 cloudCol = mix(lit, lit * 0.55, smoothstep(0.4, 0.9, shade) * (0.5 + uCloud * 0.5));
+      cloudCol = mix(cloudCol, vec3(0.03, 0.035, 0.05), uNight * 0.85);
+      col = mix(col, cloudCol, cover * (0.75 + uCloud * 0.25));
+    }
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const C = (r, g, b) => new THREE.Color(r, g, b);
+const addS = (t, c, k) => { t.r += c.r * k; t.g += c.g * k; t.b += c.b * k; return t; };
+const PAL = {
+  dayTop: C(0.16, 0.36, 0.78), dayHor: C(0.62, 0.75, 0.9),
+  setTop: C(0.2, 0.24, 0.48), setHor: C(1.0, 0.52, 0.28),
+  nightTop: C(0.008, 0.014, 0.04), nightHor: C(0.03, 0.05, 0.1),
+  grey: C(0.55, 0.58, 0.62),
+};
+
+export class SkyView {
+  constructor(scene, renderer) {
+    this.scene = scene;
+    this.renderer = renderer;
+    this.uniforms = {
+      uTop: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3() },
+      uMoonDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Color() }, uNight: { value: 0 }, uCloud: { value: 0 },
+      uTime: { value: 0 }, uSunVis: { value: 1 },
+    };
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.ShaderMaterial({
+      vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false, fog: false,
+    }));
+    dome.frustumCulled = false;
+    dome.renderOrder = -1;
+    this.dome = dome;
+    scene.add(dome);
+
+    this.light = new THREE.DirectionalLight(0xffffff, 3);
+    this.light.castShadow = true;
+    const sc = this.light.shadow.camera;
+    sc.left = -75; sc.right = 75; sc.top = 75; sc.bottom = -75; sc.near = 1; sc.far = 500;
+    this.light.shadow.mapSize.set(4096, 4096);
+    this.light.shadow.bias = -0.0004;
+    this.light.shadow.normalBias = 0.06;
+    this.light.shadow.radius = 3;
+    scene.add(this.light, this.light.target);
+    this.hemi = new THREE.HemisphereLight(0xbcd4ff, 0x4a3f2a, 1.1);
+    scene.add(this.hemi);
+    scene.fog = new THREE.FogExp2(0xaabbcc, 0.002);
+
+    this.top = new THREE.Color();
+    this.horizon = new THREE.Color();
+    this.ambient = new THREE.Color();
+    this.lightDir = new THREE.Vector3();
+    this.lightColor = new THREE.Color();
+    this.lightIntensity = 3;
+    this.night = 0;
+  }
+
+  // dayFrac 0 = midnight; seasonPos continuous 0..4
+  update(dayFrac, seasonPos, weather, target, time) {
+    const elevMax = [0.78, 0.95, 0.66, 0.45];
+    const si = Math.floor(seasonPos) % 4, sf = seasonPos % 1;
+    const em = lerp(elevMax[si], elevMax[(si + 1) % 4], sf);
+    const th = (dayFrac - 0.25) * Math.PI * 2;
+    const sun = new THREE.Vector3(Math.cos(th) * -1, Math.sin(th) * em, -0.42).normalize();
+    const moon = new THREE.Vector3(Math.cos(th + Math.PI) * -1, Math.sin(th + Math.PI) * 0.7, 0.35).normalize();
+    const e = sun.y;
+    const day = smoothstep(-0.02, 0.32, e);
+    const night = smoothstep(0.02, -0.2, e);
+    const set = Math.max(0, 1 - day - night);
+    const cloud = weather.cloud;
+    const top = new THREE.Color().setRGB(0, 0, 0);
+    addS(addS(addS(top, PAL.dayTop, day), PAL.setTop, set), PAL.nightTop, night);
+    const hor = new THREE.Color().setRGB(0, 0, 0);
+    addS(addS(addS(addS(hor, PAL.dayHor, day), PAL.setHor, set * (1 - cloud * 0.6)), PAL.dayHor, set * cloud * 0.6), PAL.nightHor, night);
+    const bright = 0.12 + 0.88 * (1 - night);
+    const grey = PAL.grey.clone().multiplyScalar(bright * (0.9 - weather.precip * 0.25));
+    top.lerp(grey, cloud * 0.75);
+    hor.lerp(grey.clone().multiplyScalar(1.05), cloud * 0.6);
+    this.top.copy(top);
+    this.horizon.copy(hor);
+    this.night = night;
+
+    const u = this.uniforms;
+    u.uTop.value.copy(top);
+    u.uHor.value.copy(hor);
+    u.uSunDir.value.copy(sun);
+    u.uMoonDir.value.copy(moon);
+    const sunCol = new THREE.Color().setRGB(1, 0.62 + 0.36 * day, 0.35 + 0.6 * day);
+    u.uSunCol.value.copy(sunCol);
+    u.uNight.value = night;
+    u.uCloud.value = cloud;
+    u.uTime.value = time;
+    u.uSunVis.value = smoothstep(-0.06, 0.02, e);
+
+    // main light: sun by day, moon by night
+    const useSun = e > -0.03;
+    this.lightDir.copy(useSun ? sun : moon);
+    if (useSun) {
+      this.lightColor.copy(sunCol);
+      this.lightIntensity = smoothstep(-0.03, 0.2, e) * 3.4 * (1 - cloud * 0.7);
+    } else {
+      this.lightColor.setRGB(0.55, 0.65, 1.0);
+      this.lightIntensity = 0.55 * smoothstep(0.0, 0.25, moon.y) * (1 - cloud * 0.7);
+    }
+    const L = this.light;
+    L.color.copy(this.lightColor);
+    L.intensity = this.lightIntensity;
+    // follow the camera target, snapped to shadow texels to avoid shimmering
+    const texel = 150 / 4096;
+    const tx = Math.round(target.x / texel) * texel, tz = Math.round(target.z / texel) * texel;
+    L.target.position.set(tx, target.y, tz);
+    L.position.set(tx + this.lightDir.x * 200, target.y + Math.max(0.08, this.lightDir.y) * 200, tz + this.lightDir.z * 200);
+    L.target.updateMatrixWorld();
+
+    this.ambient.copy(top).lerp(hor, 0.5).multiplyScalar(1.0).add(new THREE.Color(0.04, 0.05, 0.08));
+    this.hemi.color.copy(top).lerp(new THREE.Color(1, 1, 1), 0.3 * (1 - night));
+    this.hemi.groundColor.setRGB(0.32, 0.27, 0.18).multiplyScalar(0.3 + 0.7 * (1 - night));
+    this.hemi.intensity = 0.55 + 0.75 * (1 - night) + cloud * 0.25 + night * 0.35;
+
+    const fog = this.scene.fog;
+    fog.color.copy(hor).lerp(top, 0.15);
+    fog.density = 0.0016 + cloud * 0.0009 + weather.precip * (weather.kind === 'clear' || weather.kind === 'cloudy' ? 0 : 0.0028);
+    this.renderer.toneMappingExposure = 1.0 + night * 0.35;
+  }
+}
