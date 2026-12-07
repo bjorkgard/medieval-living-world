@@ -20,6 +20,24 @@ function geo(fn) {
   return gg.length === 1 ? gg[0] : gg[0];
 }
 
+// Skeleton as [name, parent, x, y, z] rest offsets. The whole body is one skinned mesh (one draw call).
+const BONES = [
+  ['pelvis', null, 0, 0.86, 0], ['chest', 'pelvis', 0, 0.1, 0], ['head', 'chest', 0, 0.56, 0],
+  ['thighL', 'pelvis', -0.1, 0, 0], ['kneeL', 'thighL', 0, -0.42, 0], ['footL', 'kneeL', 0, -0.4, 0],
+  ['thighR', 'pelvis', 0.1, 0, 0], ['kneeR', 'thighR', 0, -0.42, 0], ['footR', 'kneeR', 0, -0.4, 0],
+  ['armL', 'chest', -0.26, 0.48, 0], ['elbowL', 'armL', 0, -0.29, 0],
+  ['armR', 'chest', 0.26, 0.48, 0], ['elbowR', 'armR', 0, -0.29, 0],
+];
+const BI = Object.fromEntries(BONES.map((b, i) => [b[0], i]));
+
+// Rigid skinning: every vertex of a part follows exactly one bone.
+function skinTo(g, i) {
+  const n = g.attributes.position.count, idx = new Uint16Array(n * 4), w = new Float32Array(n * 4);
+  for (let k = 0; k < n; k++) { idx[k * 4] = i; w[k * 4] = 1; }
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(idx, 4));
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(w, 4));
+}
+
 function makeFigure(v) {
   const rng = mulberry32(Math.floor(v.look * 1e9));
   const skin = SKIN[Math.floor(rng() * SKIN.length)];
@@ -28,59 +46,73 @@ function makeFigure(v) {
   const hose = [0x4a3a2a, 0x3a3a3a, 0x5a4a3a, 0x6a5a4a][Math.floor(rng() * 4)];
   const P = MATS.plain;
   const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-  const mesh = (g) => { const m = new THREE.Mesh(g, BODY); m.castShadow = true; return m; };
-  const torso = geo((K) => {
-    if (v.female) {
-      K.cyl(P, 0.17, 0.34, 0.95, 8, 0, 0.82, 0, { color: tunic });
-      K.cyl(P, 0.16, 0.18, 0.35, 8, 0, 1.36, 0, { color: tunic });
-      K.box(P, 0.36, 0.3, 0.02, 0, 1.0, 0.19, { color: 0xe8e0d0, rx: -0.12 }); // apron
-    } else {
-      K.cyl(P, 0.18, 0.24, 0.62, 8, 0, 1.2, 0, { color: tunic });
-      K.cyl(P, 0.245, 0.25, 0.09, 8, 0, 0.93, 0, { color: 0x3a2a1a }); // belt
-      K.box(P, 0.08, 0.05, 0.04, 0.0, 0.93, 0.24, { color: 0xb09050 });
-    }
-    K.cyl(P, 0.06, 0.07, 0.1, 6, 0, 1.55, 0, { color: skin });
-    K.ball(P, 0.13, 0, 1.7, 0, { color: skin, detail: 1 });
-    K.ball(P, 0.025, 0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
-    K.ball(P, 0.025, -0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
-    const style = rng();
-    if (v.female) {
-      if (style < 0.5) K.ball(P, 0.145, 0, 1.74, -0.02, { color: 0xf0ece0, sy: 0.95, detail: 1 }); // headscarf
-      else { K.ball(P, 0.14, 0, 1.75, -0.03, { color: hair, detail: 1 }); K.cyl(P, 0.04, 0.03, 0.4, 5, 0, 1.5, -0.14, { color: hair, rx: 0.2 }); }
-    } else if (style < 0.35) {
-      K.cyl(P, 0.3, 0.3, 0.03, 10, 0, 1.8, 0, { color: 0xd8c080 }); // straw hat
-      K.cyl(P, 0.12, 0.15, 0.14, 8, 0, 1.86, 0, { color: 0xd8c080 });
-    } else if (style < 0.65) {
-      K.cone(P, 0.17, 0.32, 7, 0, 1.86, -0.03, { color: [0x6a2a2a, 0x2a4a2a, 0x4a3a2a][Math.floor(rng() * 3)], rx: -0.35 }); // hood
-      K.cyl(P, 0.22, 0.26, 0.12, 8, 0, 1.5, 0, { color: 0x5a3a2a });
-    } else {
-      K.ball(P, 0.135, 0, 1.74, -0.02, { color: hair, detail: 1, sy: 0.9 });
-      if (rng() < 0.5) K.cone(P, 0.08, 0.14, 6, 0, 1.58, 0.09, { color: hair, rx: Math.PI }); // beard
+  // parts are modelled at their rest-pose position, then bound to the bone named in on()
+  const body = geo((K) => {
+    const on = (bone, fn) => { const n0 = K.parts.get(P)?.length || 0; fn(); for (const g of K.parts.get(P).slice(n0)) skinTo(g, BI[bone]); };
+    on('pelvis', () => {
+      if (v.female) {
+        K.cyl(P, 0.17, 0.34, 0.95, 8, 0, 0.82, 0, { color: tunic });
+        K.box(P, 0.36, 0.3, 0.02, 0, 1.0, 0.19, { color: 0xe8e0d0, rx: -0.12 }); // apron
+      } else {
+        K.cyl(P, 0.245, 0.25, 0.09, 8, 0, 0.93, 0, { color: 0x3a2a1a }); // belt
+        K.box(P, 0.08, 0.05, 0.04, 0.0, 0.93, 0.24, { color: 0xb09050 });
+      }
+    });
+    on('chest', () => {
+      if (v.female) K.cyl(P, 0.16, 0.18, 0.35, 8, 0, 1.36, 0, { color: tunic });
+      else K.cyl(P, 0.18, 0.24, 0.62, 8, 0, 1.2, 0, { color: tunic });
+    });
+    on('head', () => {
+      K.cyl(P, 0.06, 0.07, 0.1, 6, 0, 1.55, 0, { color: skin });
+      K.ball(P, 0.13, 0, 1.7, 0, { color: skin, detail: 1 });
+      K.ball(P, 0.025, 0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
+      K.ball(P, 0.025, -0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
+      const style = rng();
+      if (v.female) {
+        if (style < 0.5) K.ball(P, 0.145, 0, 1.74, -0.02, { color: 0xf0ece0, sy: 0.95, detail: 1 }); // headscarf
+        else { K.ball(P, 0.14, 0, 1.75, -0.03, { color: hair, detail: 1 }); K.cyl(P, 0.04, 0.03, 0.4, 5, 0, 1.5, -0.14, { color: hair, rx: 0.2 }); }
+      } else if (style < 0.35) {
+        K.cyl(P, 0.3, 0.3, 0.03, 10, 0, 1.8, 0, { color: 0xd8c080 }); // straw hat
+        K.cyl(P, 0.12, 0.15, 0.14, 8, 0, 1.86, 0, { color: 0xd8c080 });
+      } else if (style < 0.65) {
+        K.cone(P, 0.17, 0.32, 7, 0, 1.86, -0.03, { color: [0x6a2a2a, 0x2a4a2a, 0x4a3a2a][Math.floor(rng() * 3)], rx: -0.35 }); // hood
+        K.cyl(P, 0.22, 0.26, 0.12, 8, 0, 1.5, 0, { color: 0x5a3a2a });
+      } else {
+        K.ball(P, 0.135, 0, 1.74, -0.02, { color: hair, detail: 1, sy: 0.9 });
+        if (rng() < 0.5) K.cone(P, 0.08, 0.14, 6, 0, 1.58, 0.09, { color: hair, rx: Math.PI }); // beard
+      }
+    });
+    const legC = v.female ? 0x5a4a3a : hose;
+    for (const [s, side] of [[-1, 'L'], [1, 'R']]) {
+      // segments overlap slightly so bent joints show no gap
+      on('thigh' + side, () => K.box(P, 0.12, 0.44, 0.12, s * 0.1, 0.64, 0, { color: legC }));
+      on('knee' + side, () => K.box(P, 0.11, 0.44, 0.11, s * 0.1, 0.26, 0, { color: legC }));
+      on('foot' + side, () => K.ball(P, 0.0744, s * 0.1, 0.04, 0.04, { color: 0x3a2818, detail: 0, sz: 1.6 }));
+      on('arm' + side, () => K.box(P, 0.1, 0.31, 0.1, s * 0.26, 1.29, 0, { color: tunic }));
+      on('elbow' + side, () => {
+        K.box(P, 0.09, 0.31, 0.09, s * 0.26, 1.01, 0, { color: tunic });
+        K.ball(P, 0.062, s * 0.26, 0.86, 0, { color: skin, detail: 0 });
+      });
     }
   });
-  body.add(mesh(torso));
-  const limb = (len, w, col, end) => geo((K) => {
-    K.box(P, w, len, w, 0, -len / 2, 0, { color: col });
-    if (end) K.ball(P, w * 0.62, 0, -len, end === 'shoe' ? 0.04 : 0, { color: end === 'shoe' ? 0x3a2818 : skin, detail: 0, sz: end === 'shoe' ? 1.6 : 1 });
-  });
-  const legGeo = limb(0.82, 0.12, v.female ? 0x5a4a3a : hose, 'shoe');
-  const armGeo = limb(0.58, 0.1, tunic, 'hand');
-  const legL = new THREE.Group(), legR = new THREE.Group(), armL = new THREE.Group(), armR = new THREE.Group();
-  legL.position.set(-0.1, 0.86, 0); legR.position.set(0.1, 0.86, 0);
-  armL.position.set(-0.26, 1.44, 0); armR.position.set(0.26, 1.44, 0);
-  const limb2 = (g) => { const m = mesh(g); m.castShadow = false; return m; }; // limbs skip the shadow pass (draw-call budget)
-  legL.add(limb2(legGeo)); legR.add(limb2(legGeo));
-  armL.add(limb2(armGeo)); armR.add(limb2(armGeo));
-  body.add(legL, legR, armL, armR);
+  const bones = BONES.map(([, , x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); return b; });
+  BONES.forEach(([, p], i) => (p ? bones[BI[p]] : root).add(bones[i]));
+  root.updateMatrixWorld(true);
+  const mesh = new THREE.SkinnedMesh(body, BODY);
+  mesh.castShadow = true; // one caster per villager, as before (torso cast, limbs did not)
+  mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.7); // posed limbs reach past the rest pose
+  root.add(mesh);
+  mesh.bind(new THREE.Skeleton(bones));
+  const f = Object.fromEntries(BONES.map((b, i) => [b[0], bones[i]]));
   const hand = new THREE.Group();
-  hand.position.set(0, -0.58, 0.02);
-  armR.add(hand);
-  const back = new THREE.Group();
-  back.position.set(0, 1.45, 0);
-  body.add(back);
-  return { root, body, legL, legR, armL, armR, hand, back, phase: rng() * 6, tool: null, load: null, toolObj: null, loadObj: null, last: [v.x, v.z] };
+  hand.position.set(0, -0.29, 0.02);
+  f.elbowR.add(hand);
+  const back = new THREE.Group(), front = new THREE.Group();
+  front.position.set(0, 0.66, 0); // front loads hang 0.62 below this, at hand height
+  f.chest.add(back, front);
+  const phase = rng() * 6;
+  const vary = { cad: 0.9 + rng() * 0.2, stride: 0.9 + rng() * 0.2, arm: 0.8 + rng() * 0.4, lean: rng() * 0.06 - 0.01 };
+  return { ...f, root, hand, back, front, phase, vary, seed: rng() * 100, sp: 0, tgt: {}, pose: null, key: '', ease: 1, tool: null, load: null, toolObj: null, loadObj: null, last: [v.x, v.z] };
 }
 
 // ------------- tools and loads (shared geometry) -------------
@@ -186,6 +218,73 @@ function makeBoat() {
   return { root, oars };
 }
 
+// ------------- villager poses -------------
+// A pose is a flat set of joint targets. Leg and torso angles are relative to vertical (pose() splits
+// the hip hinge out); arm angles are relative to the chest; tp = tool pitch relative to the chest.
+const NEUTRAL = {
+  hy: 0, hr: 0, px: 0, sit: 0, br: 0, cx: 0, cy: 0, cr: 0, nx: 0, ny: 0,
+  tl: 0, tr: 0, tlz: -0.03, trz: 0.03, kl: 0.05, kr: 0.05, fl: 0, fr: 0,
+  al: 0.04, ar: 0.04, alz: -0.1, arz: 0.1, el: -0.2, er: -0.2, tp: 0,
+};
+const smooth = (x) => x * x * (3 - 2 * x);
+const wrap = (a) => a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
+const hash = (n) => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };
+// swing knee flex (peaks early swing, straight at heel strike) plus a small loading flex after it
+const knee = (q, A) => (0.3 + 1.4 * A) * Math.max(0, Math.cos(q + 0.3)) + 0.12 * Math.max(0, Math.sin(2 * q - Math.PI));
+// toe up at heel strike, toe down at push-off
+const roll = (s) => -0.25 * Math.max(0, s) ** 3 + 0.45 * Math.max(0, -s) ** 3;
+const ext = (t, k, z) => Math.cos(z) * (0.42 * Math.cos(t) + 0.4 * Math.cos(t + k)); // hip-to-ankle height
+
+function gait(T, q, A, arm, sp) {
+  const s = Math.sin(q), c = Math.cos(q);
+  T.tl = -A * s; T.tr = A * s;
+  T.kl = knee(q, A); T.kr = knee(q + Math.PI, A);
+  T.fl = roll(s); T.fr = roll(-s);
+  T.hy = 0.3 * A * s; T.cy = -1.3 * T.hy; // shoulders counter-rotate against the hips
+  T.hr = 0.1 * A * c; T.cr = -0.6 * T.hr; T.px = 0.06 * A * c; // weight over the stance leg
+  T.cx += 0.04 + 0.03 * sp;
+  T.al = 0.9 * A * arm * s; T.ar = -T.al;
+  T.el = -0.25 - 0.6 * Math.max(0, -T.al); T.er = -0.25 - 0.6 * Math.max(0, -T.ar);
+  T.nx = -0.05;
+}
+
+function idle(T, t, seed) {
+  const w = Math.sin(t * 0.35 + seed), b = Math.sin(t * 1.7);
+  T.br = b; T.px = 0.035 * w; T.hr = 0.05 * w; T.cr = -0.03 * w;
+  T.kl = 0.05 + 0.18 * Math.max(0, w); T.kr = 0.05 + 0.18 * Math.max(0, -w);
+  T.tl = -0.06 * Math.max(0, w); T.tr = -0.06 * Math.max(0, -w);
+  T.al = T.ar = 0.03 * b;
+  const h = hash(Math.floor(t / 2.7 + seed)); // occasional glance, held for a few seconds
+  T.ny = h > 0.55 ? (h - 0.775) * 3 : 0; T.nx = 0.04 * Math.sin(t * 0.5 + seed);
+}
+
+function carryPose(T, load) {
+  T.kl += 0.08; T.kr += 0.08;
+  if (load === 'log' || load === 'planks') { T.ar = -2.6; T.arz = 0.2; T.er = -1.2; T.al *= 0.5; T.cr += 0.1; T.cx += 0.06; }
+  else if (load === 'stone' || load === 'ore' || load === 'fish') { T.al = T.ar = -0.4; T.alz = 0.25; T.arz = -0.25; T.el = T.er = -0.8; T.cx -= 0.08; T.nx += 0.1; }
+  else if (load === 'sack') { T.al = T.ar = -2.2; T.alz = -0.15; T.arz = 0.15; T.el = T.er = -1.7; T.cx += 0.15; }
+  else if (load === 'carcass') { T.al = T.ar = -2.3; T.alz = -0.35; T.arz = 0.35; T.el = T.er = -1.1; T.cx += 0.12; }
+}
+
+function pose(f, P) {
+  const hx = P.cx * 0.4; // the pelvis takes part of any lean (hip hinge); legs compensate below
+  const stand = 0.04 + Math.max(ext(P.tl, P.kl, P.tlz), ext(P.tr, P.kr, P.trz)); // stance foot stays on the ground
+  f.pelvis.position.set(P.px, stand + (0.31 - stand) * P.sit, 0);
+  f.pelvis.rotation.set(hx, P.hy, P.hr);
+  f.chest.position.y = 0.1 + P.br * 0.008;
+  f.chest.rotation.set(P.cx - hx - P.br * 0.015, P.cy, P.cr);
+  f.head.rotation.set(P.nx - P.cx * 0.5, P.ny, -P.cr * 0.6);
+  f.thighL.rotation.set(P.tl - hx, 0, P.tlz); f.thighR.rotation.set(P.tr - hx, 0, P.trz);
+  f.kneeL.rotation.x = P.kl; f.kneeR.rotation.x = P.kr;
+  f.footL.rotation.x = P.fl - P.tl - P.kl; f.footR.rotation.x = P.fr - P.tr - P.kr;
+  f.armL.rotation.set(P.al, 0, P.alz); f.armR.rotation.set(P.ar, 0, P.arz);
+  f.elbowL.rotation.x = P.el; f.elbowR.rotation.x = P.er;
+  f.hand.rotation.x = P.tp - P.ar - P.er;
+}
+
+// where back loads sit on the chest bone (log/planks on the right shoulder, carcass across the shoulders)
+const BACK = { log: [0.34, 0.5, 0], planks: [0.32, 0.5, 0], carcass: [0, 0.52, -0.3] };
+
 export class VillagersView {
   constructor(scene, sim) {
     this.scene = scene;
@@ -210,58 +309,133 @@ export class VillagersView {
     const o = make();
     f[objKey] = o;
     if (kind === 'tool') f.hand.add(o);
-    else if (name === 'stone' || name === 'ore' || name === 'fish') f.armR.add(o);
-    else f.back.add(o);
+    else if (name === 'stone' || name === 'ore' || name === 'fish') f.front.add(o);
+    else { f.back.add(o); f.back.position.fromArray(BACK[name] || [0, 0.49, 0]); }
   }
 
   animate(f, v, dt, moving, speed) {
-    const t = v.animT;
-    f.phase += dt * (moving ? speed * 3.4 : 0);
+    const t = v.animT, T = f.tgt, V = f.vary;
+    const carry = v.load && (moving || v.anim === 'walk' || v.anim === 'idle');
+    f.sp += (speed - f.sp) * (1 - Math.exp(-4 * dt));
+    const sp = f.sp;
+    // heavier load: shorter, slower stride
+    const A = Math.min(0.7, 0.2 + 0.3 * sp) * V.stride * (carry ? 0.75 : 1);
+    if (moving) f.phase += dt * (3.6 + 1.8 * sp) * V.cad * (carry ? 0.85 : 1);
     const s = Math.sin(f.phase);
-    let la = 0, ra = 0, ll = 0, rl = 0, bob = 0, lean = 0, laz = 0.08, raz = -0.08, by = 0, ry = 0;
-    if (moving) {
-      ll = s * 0.55; rl = -s * 0.55; la = -s * 0.45; ra = s * 0.45; bob = Math.abs(Math.cos(f.phase)) * 0.05; lean = 0.06;
-    }
-    const sp = this.sim;
-    void sp;
+    Object.assign(T, NEUTRAL);
+    T.cx = 0.03 + V.lean;
+    if (moving) gait(T, f.phase, A, V.arm, sp);
+    else idle(T, t, f.seed);
     switch (v.anim) {
       case 'chop': case 'pick': {
-        const c = (t * 1.1) % 1, sw = c < 0.6 ? -2.6 * (c / 0.6) : -2.6 + 3.4 * ((c - 0.6) / 0.4);
-        la = ra = Math.max(-2.6, Math.min(0.6, sw)); laz = 0.25; raz = -0.25; lean = c > 0.6 ? 0.25 : -0.05;
+        // u: 0 = impact, 1 = wound up overhead; slow wind-up, fast strike, held follow-through
+        const c = (t * 1.1) % 1;
+        const u = c < 0.55 ? smooth(c / 0.55) : c < 0.68 ? 1 - smooth((c - 0.55) / 0.13) : 0;
+        const dip = c >= 0.6 && c < 0.9 ? Math.sin(((c - 0.6) / 0.3) * Math.PI) : 0;
+        T.al = T.ar = -0.6 - 2.1 * u; T.el = T.er = -0.15 - 0.55 * u; T.alz = 0.25; T.arz = -0.25;
+        T.tp = 0.6 - 3.9 * u;
+        T.cx = 0.35 - 0.5 * u + 0.1 * dip; T.cy = 0.2 * u - 0.05; T.nx = 0.25 * (1 - u);
+        T.tl = -0.25 - 0.3 * dip; T.tr = 0.2 - 0.2 * dip; T.kl = 0.2 + 0.7 * dip; T.kr = 0.1 + 0.5 * dip;
+        T.tlz = -0.12; T.trz = 0.12;
         break;
       }
-      case 'hammer': { const c = (t * 1.8) % 1; ra = c < 0.5 ? -2.2 * c * 2 : -2.2 + 2.6 * (c - 0.5) * 2; la = -0.6; lean = 0.15; break; }
-      case 'saw': { const c = Math.sin(t * 6); ra = -1.2 + c * 0.45; la = -1.1 + c * 0.45; lean = 0.2 + c * 0.08; break; }
-      case 'hoe': if (!moving) { const c = Math.sin(t * 3); la = ra = -0.9 + c * 0.6; lean = 0.25; } else { la = ra = -0.7 + s * 0.3; lean = 0.2; } break;
-      case 'sow': ra = -0.6 + Math.max(0, Math.sin(t * 4)) * -0.8; raz = -0.6 - Math.max(0, Math.sin(t * 4)) * 0.7; break;
-      case 'harvest': { const c = Math.sin(t * 3.2); la = ra = -0.9; laz = 0.3 + c * 0.6; raz = -0.3 + c * 0.6; ry = c * 0.4; lean = 0.2; break; }
-      case 'fish': ra = -1.0; la = -0.7; by = -0.55; ll = rl = -1.45; break;
-      case 'row': { const c = Math.sin(t * 4.5); la = ra = -1.3 + c * 0.6; lean = c * 0.25; by = -0.55; ll = rl = -1.45; break; }
-      case 'aim': la = -1.55; laz = 0.05; ra = -1.5; raz = 0.4; ry = -0.6; break;
-      case 'kneel': by = -0.4; ll = -1.5; rl = 0.3; lean = 0.35; la = ra = -0.9; break;
-      case 'tend': if (!moving) { ra = -0.4 + Math.sin(t * 1.5) * 0.1; } break;
-      case 'talk': ra = -0.3 + Math.max(0, Math.sin(t * 2.3)) * -0.9; ry = Math.sin(t * 0.7) * 0.3; break;
-      case 'dance': { const c = Math.sin(t * 7); bob = Math.abs(c) * 0.25; la = -2.6 + c * 0.4; ra = -2.6 - c * 0.4; ll = c * 0.4; rl = -c * 0.4; ry = t * 2; break; }
-      case 'wave': ra = -2.8; raz = -0.3 + Math.sin(t * 9) * 0.35; break;
-      default: if (!moving) { la = Math.sin(t * 1.3) * 0.04; ra = -la; } break;
+      case 'hammer': {
+        const c = (t * 1.8) % 1;
+        const u = c < 0.6 ? smooth(c / 0.6) : c < 0.75 ? 1 - smooth((c - 0.6) / 0.15) : 0;
+        T.ar = -0.9 - 0.3 * u; T.er = -0.4 - 1.6 * u; T.arz = 0.15; T.tp = 0.5 - 3.1 * u; // forearm drives the blow
+        T.al = -0.7; T.el = -0.9; T.alz = 0.2;
+        T.cx = 0.3 - 0.05 * u; T.cy = -0.15 + 0.1 * u; T.nx = 0.35;
+        T.tl = -0.15; T.tr = 0.1; T.kl = T.kr = 0.15 + 0.1 * (1 - u); T.tlz = -0.1; T.trz = 0.1;
+        break;
+      }
+      case 'saw': {
+        const c = Math.sin(t * 6); // +1 = push stroke
+        T.ar = -0.7 - 0.35 * c; T.er = -1.3 + 0.7 * c; T.tp = 0.25;
+        T.al = -0.8; T.el = -0.5; T.alz = 0.15;
+        T.cx = 0.35 + 0.08 * c; T.cy = -0.25 + 0.12 * c; T.hy = -0.1; T.nx = 0.4;
+        T.tl = -0.35; T.kl = 0.45; T.tr = 0.25; T.kr = 0.1 + 0.1 * c;
+        break;
+      }
+      case 'hoe':
+        if (!moving) {
+          const c = Math.sin(t * 3);
+          T.al = T.ar = -0.9 + c * 0.6; T.el = T.er = -0.5 + 0.3 * c; T.alz = 0.2; T.arz = -0.2; T.tp = 0.1 + 0.7 * c;
+          T.cx = 0.3 + 0.12 * c; T.nx = 0.3; T.tl = -0.2; T.tr = 0.1; T.kl = T.kr = 0.2 + 0.15 * Math.max(0, c);
+        } else { T.al = T.ar = -0.7 + s * 0.3; T.el = T.er = -0.4; T.alz = 0.2; T.arz = -0.2; T.tp = 0.5; T.cx = 0.2; }
+        break;
+      case 'sow': {
+        const k = Math.max(0, Math.sin(t * 4));
+        T.ar = -0.6 - 0.8 * k; T.arz = -0.6 - 0.7 * k; T.er = -0.6 + 0.4 * k;
+        T.al = -0.35; T.el = -1.3; T.alz = 0.15; // seed bag at the hip
+        T.cy = 0.15 - 0.35 * k; T.ny = -0.3 * k; T.nx += 0.15;
+        break;
+      }
+      case 'harvest': {
+        const c = Math.sin(t * 3.2);
+        T.al = T.ar = -0.9; T.el = T.er = -0.35; T.alz = 0.3 + c * 0.6; T.arz = -0.3 + c * 0.6; T.tp = 0.45;
+        T.cy = c * 0.45; T.hy = c * 0.15; T.px = -0.03 * c; T.cx = 0.3; T.nx = 0.3; T.ny = -c * 0.2;
+        T.tl = T.tr = -0.15; T.kl = T.kr = 0.35; T.tlz = -0.12; T.trz = 0.12;
+        break;
+      }
+      case 'fish': {
+        const twitch = Math.sin(t * 0.8) > 0.93 ? 1 : 0;
+        T.sit = 1; T.tl = T.tr = -1.9; T.kl = T.kr = 1.9; T.tlz = -0.15; T.trz = 0.15;
+        T.ar = -1.0; T.er = -0.6; T.al = -0.8; T.el = -0.7; T.alz = 0.25; T.tp = -0.15 * twitch;
+        T.cx = 0.15; T.nx = 0.15; T.br = Math.sin(t * 1.7);
+        break;
+      }
+      case 'row': {
+        const c = Math.sin(t * 4.5); // -1 = reach forward, +1 = end of the pull
+        T.sit = 1; T.tl = T.tr = -1.9; T.kl = T.kr = 1.75 - 0.25 * c; T.tlz = -0.15; T.trz = 0.15;
+        T.al = T.ar = -1.3 + c * 0.6; T.el = T.er = -0.78 - c * 0.62; T.alz = 0.1; T.arz = -0.1;
+        T.cx = 0.05 - 0.3 * c; T.nx = -0.1;
+        break;
+      }
+      case 'aim':
+        // side-on stance; bow arm swung out to point down the heading, draw hand back at the chest
+        T.hy = -0.6; T.cy = -0.3; T.ny = 0.9; T.cx = 0.02 * Math.sin(t * 1.3);
+        T.ar = -1.55; T.arz = 0.9; T.er = -0.05; T.tp = 0;
+        T.al = -1.45; T.alz = 0.5; T.el = -1.7;
+        T.tlz = -0.15; T.trz = 0.15; T.kl = T.kr = 0.12; T.tl = T.tr = 0;
+        break;
+      case 'kneel': {
+        const c = Math.sin(t * 2.5);
+        T.tl = -1.4; T.kl = 1.5; T.tr = 0.05; T.kr = 1.55; T.fr = 1.0;
+        T.cx = 0.35; T.nx = 0.4; T.tp = 0.6;
+        T.al = T.ar = -0.9 + 0.12 * c; T.el = T.er = -0.5 + 0.1 * Math.sin(t * 2.5 + 1); T.alz = 0.15; T.arz = -0.15;
+        break;
+      }
+      case 'tend': if (!moving) { T.ar = -0.5 + Math.sin(t * 1.5) * 0.08; T.er = -0.9; T.arz = 0.15; T.tp = 0; T.cr -= 0.05; } break;
+      case 'talk': {
+        const g = Math.max(0, Math.sin(t * 2.3)), g2 = Math.max(0, Math.sin(t * 1.7 + 2));
+        T.ar = -0.3 - 0.6 * g; T.er = -0.5 - 0.7 * g; T.arz = 0.15 + 0.2 * g;
+        T.al = -0.2 - 0.4 * g2; T.el = -0.4 - 0.6 * g2;
+        T.ny = Math.sin(t * 0.7) * 0.3; T.nx = 0.06 * Math.sin(t * 3.1); T.cy = 0.1 * Math.sin(t * 0.7);
+        break;
+      }
+      case 'dance': {
+        const c = Math.sin(t * 7);
+        T.kl = 0.3 + 0.3 * Math.abs(c) + 0.5 * Math.max(0, c); T.kr = 0.3 + 0.3 * Math.abs(c) + 0.5 * Math.max(0, -c);
+        T.tl = -0.3 * Math.max(0, c); T.tr = -0.3 * Math.max(0, -c);
+        T.al = -2.6 + c * 0.4; T.ar = -2.6 - c * 0.4; T.el = T.er = -0.3 - 0.2 * c;
+        T.hy = t * 2; T.cy = 0.2 * c; T.cr = 0.1 * c; T.ny = -0.1 * c;
+        break;
+      }
+      case 'wave':
+        T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
+        T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;
+        break;
+      default: break;
     }
-    if (v.load && v.anim === 'walk' || (v.load && moving)) {
-      if (v.load === 'log' || v.load === 'planks') { ra = -2.6; raz = -0.2; }
-      else if (v.load === 'stone' || v.load === 'ore' || v.load === 'fish') { ra = -0.8; la = -0.8; laz = 0.25; raz = -0.25; }
-      else if (v.load === 'carcass') { la = ra = -2.6; laz = 0.3; raz = -0.3; }
-      else if (v.load === 'sack') { ra = la = -2.4; raz = -0.1; laz = 0.1; }
-    }
-    f.legL.rotation.x = ll; f.legR.rotation.x = rl;
-    f.armL.rotation.x = la; f.armR.rotation.x = ra;
-    f.armL.rotation.z = laz; f.armR.rotation.z = raz;
-    f.body.position.y = bob + by;
-    f.body.rotation.x = lean;
-    f.body.rotation.y = ry;
-    // carried things sit on the right shoulder / back
-    f.back.rotation.set(0, 0, 0);
-    if (f.loadObj && (v.load === 'log' || v.load === 'planks')) f.back.position.set(0.22, 0.12, 0);
-    else if (f.loadObj && v.load === 'carcass') { f.back.position.set(0, 0.15, -0.05); f.back.rotation.y = Math.PI / 2; }
-    else f.back.position.set(0, 0.0, 0);
+    if (carry) carryPose(T, v.load);
+    // blend: a new anim/load eases in slowly, then joints track the cycle tightly
+    const key = v.anim + (v.load || '');
+    if (key !== f.key) { f.key = key; f.ease = 0; }
+    f.ease = Math.min(1, f.ease + dt * 2);
+    const P = f.pose || (f.pose = { ...T }); // first frame only: start in pose
+    const a = 1 - Math.exp(-(4 + 16 * f.ease * f.ease) * dt);
+    for (const k in T) P[k] += (k === 'hy' ? wrap(T[k] - P[k]) : T[k] - P[k]) * a; // hy wraps: dance spins
+    pose(f, P);
   }
 
   update(dt, camera) {
