@@ -60,7 +60,7 @@ export class Sim {
     this.usedNames = new Set();
     this.setupCamp();
     initAnimals(this);
-    this.addLog(`År ${START_YEAR}. Två nybyggare slår läger vid vattnet.`, true);
+    this.addLog(`Year ${START_YEAR}. Two settlers make camp by the water.`, true);
   }
 
   // ---------- calendar ----------
@@ -239,7 +239,7 @@ export class Sim {
     b.doneT = this.t;
     b.crew.clear();
     const big = !['house'].includes(b.type);
-    this.addLog(b.type === 'house' ? 'Ett nytt hus står färdigt.' : `${b.label} står färdig.`, big);
+    this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, big);
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
     if (b.model === 'farm') this.makeFieldsLive(b);
     if (b.model === 'pen') spawnSheep(this, b);
@@ -541,7 +541,7 @@ export class Sim {
     const rot = Math.atan2(px, pz);
     const b = this.addBuilding('bridge', mx, mz, rot, 0, { w: 3.4, d: L, deck, y: deck });
     b.cells = [...this.rectCells(mx, mz, rot, 2.4, L + 1)].filter((k) => k >= 0);
-    this.addLog('Bygget av en bro över ån har påbörjats.', true);
+    this.addLog('Work has begun on a bridge over the river.', true);
   }
 
   // ---------- planner ----------
@@ -583,7 +583,7 @@ export class Sim {
       if (b.model === 'farm') this.planFields(b);
       if (b.model === 'dock') this.planPier(b);
     }
-    if (type !== 'house') this.addLog(`Bygget av ${def.label.toLowerCase()} har påbörjats.`);
+    if (type !== 'house') this.addLog(`Work has begun on the ${def.label.toLowerCase()}.`);
     return true;
   }
 
@@ -680,12 +680,12 @@ export class Sim {
       v.arriving = true;
       names.push(v.name);
     }
-    this.addLog(n === 2 ? `${names[0]} och ${names[1]} kommer vandrande längs vägen.` : `${names[0]} kommer vandrande längs vägen.`);
+    this.addLog(n === 2 ? `${names[0]} and ${names[1]} come walking along the road.` : `${names[0]} comes walking along the road.`);
     const P2 = this.villagers.length;
     const ms = [5, 10, 15, 20, 30, 40, 50, 60, 75];
     for (const m of ms) if (P2 >= m && this.popMilestone < m) {
       this.popMilestone = m;
-      this.addLog(`Byn har nu ${P2} invånare!`, true);
+      this.addLog(`The village now has ${P2} villagers!`, true);
     }
   }
 
@@ -695,7 +695,7 @@ export class Sim {
     this.res.food -= P * 0.8 * (this.harsh ? 1.5 : 1); // 0.4 per 28 s day, kept per sim-second at the 56 s day
     if (this.res.food < 0) {
       this.res.food = 0;
-      if (!this.hunger) this.addLog('Matförråden är tomma – byn hungrar.', true);
+      if (!this.hunger) this.addLog('The food stores are empty – the village goes hungry.', true);
       this.hunger = true;
     } else if (this.res.food > P * 1.5) this.hunger = false;
     const canPave = !!this.complete('market') || P >= 22;
@@ -711,17 +711,17 @@ export class Sim {
   }
 
   onSeason(s) {
-    const msgs = ['Våren har kommit. Isen släpper och marken tinar.', 'Sommaren är här.', 'Hösten färgar skogen.', 'Vintern sänker sig över byn.'];
+    const msgs = ['Spring has come. The ice breaks and the ground thaws.', 'Summer is here.', 'Autumn colours the forest.', 'Winter settles over the village.'];
     this.addLog(msgs[s]);
     this.harsh = false;
     const P = this.villagers.length;
     const r = this.rng();
-    if (s === 1 && P >= 5 && r < 0.55) { this.festival = 1; this.addLog('Midsommarfest! Byborna dansar kring stången.', true); }
-    if (s === 2 && this.complete('farm') && r < 0.4) { this.festival = 1; this.addLog('Skördefest – brödet räcker länge i år.', true); this.res.food += 10; }
-    if (s === 3 && r < 0.3) { this.harsh = true; this.addLog('En sträng vinter – kölden biter och maten tar slut fortare.', true); }
+    if (s === 1 && P >= 5 && r < 0.55) { this.festival = 1; this.addLog('Midsummer feast! The villagers dance around the maypole.', true); }
+    if (s === 2 && this.complete('farm') && r < 0.4) { this.festival = 1; this.addLog('Harvest feast – there will be bread for a long while this year.', true); this.res.food += 10; }
+    if (s === 3 && r < 0.3) { this.harsh = true; this.addLog('A harsh winter – the cold bites and food runs out faster.', true); }
     if ((s === 0 || s === 1) && P >= 6 && this.rng() < 0.3) {
       this.res.iron += 3; this.res.tools += 2;
-      this.addLog('En vandrande köpman byter järn och verktyg mot pälsar.', true);
+      this.addLog('A travelling merchant trades iron and tools for furs.', true);
     }
     if (s === 3) for (const f of this.fields) if (f.state !== 'grass' && f.state !== 'plowed') { f.state = 'grass'; f.growth = 0; f.progress = 0; f.row = 0; }
   }
@@ -793,7 +793,7 @@ export class Sim {
     const s = this.seasonIndex();
     if (s !== this.lastSeason) { this.lastSeason = s; this.onSeason(s); }
     const y = this.year();
-    if (y !== this.lastYear) { this.lastYear = y; this.addLog(`År ${y} har börjat.`); }
+    if (y !== this.lastYear) { this.lastYear = y; this.addLog(`Year ${y} has begun.`); }
     this.plannerT -= dt;
     if (this.plannerT <= 0) {
       this.plannerT = 2;

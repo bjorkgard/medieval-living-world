@@ -1,38 +1,38 @@
-// Swedish overlay: chronicle (year/season/day/population), resources, speed + fullscreen, event log, toasts.
+// HUD overlay: chronicle (year/season/day/population), resources, speed + fullscreen, event log, toasts.
 import { SEASONS, YEAR } from '../sim/defs.js';
 
 const RES = [
-  ['logs', 'Timmer', '#a07a52'], ['planks', 'Plankor', '#d8b890'], ['stone', 'Sten', '#9a958c'],
-  ['food', 'Mat', '#c8a050'], ['iron', 'Järn', '#6a6a78'], ['tools', 'Verktyg', '#7a9ab8'],
+  ['logs', 'Logs', '#a07a52'], ['planks', 'Planks', '#d8b890'], ['stone', 'Stone', '#9a958c'],
+  ['food', 'Food', '#c8a050'], ['iron', 'Iron', '#6a6a78'], ['tools', 'Tools', '#7a9ab8'],
 ];
-const WEATHER = { clear: 'klart', cloudy: 'mulet', rain: 'regn', snow: 'snöfall' };
-const NAME_A = ['Ek', 'Björk', 'Lind', 'Ås', 'Sten', 'Al', 'Ulv', 'Hag', 'Tors', 'Frös', 'Ulle', 'Hammar', 'Kvarn', 'Rävs', 'Göt', 'Sigt', 'Väst', 'Norr'];
-const NAME_B = ['by', 'torp', 'sta', 'hem', 'inge', 'stad', 'vik', 'hult', 'ryd', 'löv', 'säter', 'åker', 'tuna', 'köping'];
+const WEATHER = { clear: 'clear', cloudy: 'overcast', rain: 'rain', snow: 'snowfall' };
+const NAME_A = ['Oak', 'Ash', 'Birch', 'Elm', 'Thorn', 'Stone', 'Wolf', 'Hawk', 'Fox', 'Mill', 'Brook', 'Ald', 'Bram', 'Cold', 'Hart', 'Wynd', 'West', 'North'];
+const NAME_B = ['by', 'ton', 'ham', 'ford', 'wick', 'stead', 'field', 'bury', 'worth', 'ley', 'dale', 'thorpe', 'mere', 'hurst'];
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 export class UI {
   constructor(root, onSpeed) {
     root.innerHTML = `
       <div id="chron" class="panel">
-        <div class="title">Krönika över byn ${pick(NAME_A) + pick(NAME_B)}</div>
+        <div class="title">Chronicle of ${pick(NAME_A) + pick(NAME_B)}</div>
         <div class="year" data-k="year"></div>
         <div class="season" data-k="season"></div>
         <div class="meta" data-k="meta"></div>
         <div class="bar"><i data-k="bar"></i></div>
-        <div class="pop"><b data-k="pop"></b>invånare</div>
+        <div class="pop"><b data-k="pop"></b>villagers</div>
       </div>
       <div id="res" class="panel">${RES.map(([k, l, c]) => `<span class="k"><span class="sw" style="background:${c}"></span>${l}</span><span class="v" data-r="${k}">0</span>`).join('')}</div>
       <div id="controls" class="panel">
-        <button data-speed="0" title="Paus (mellanslag)">Paus</button>
+        <button data-speed="0" title="Pause (Space)">Pause</button>
         <button data-speed="1" class="on">1×</button>
         <button data-speed="2">2×</button>
         <button data-speed="5">5×</button>
         <span class="sep"></span>
-        <button data-fs title="Helskärm (F)">Helskärm</button>
+        <button data-fs title="Fullscreen (F)">Fullscreen</button>
       </div>
-      <div id="log" class="panel"><div class="h">Händelser</div><div data-k="log"></div></div>
+      <div id="log" class="panel"><div class="h">Events</div><div data-k="log"></div></div>
       <div id="toasts"></div>
-      <div id="hint" class="panel">Dra för att rotera · högerklick för att panorera · scrolla för att zooma</div>`;
+      <div id="hint" class="panel">Drag to rotate · right-drag to pan · scroll to zoom</div>`;
     this.el = (k) => root.querySelector(`[data-k="${k}"]`);
     this.res = Object.fromEntries(RES.map(([k]) => [k, root.querySelector(`[data-r="${k}"]`)]));
     this.toastsEl = root.querySelector('#toasts');
@@ -54,10 +54,10 @@ export class UI {
 
   update(sim) {
     const s = sim.seasonIndex();
-    this.el('year').textContent = `År ${sim.year()}`;
+    this.el('year').textContent = `Year ${sim.year()}`;
     const f = sim.dayFrac();
-    const tod = f < 0.22 || f > 0.84 ? 'natt' : f < 0.32 ? 'gryning' : f < 0.7 ? 'dag' : 'skymning';
-    this.el('season').textContent = `${SEASONS[s]} · dag ${sim.dayOfSeason()}`;
+    const tod = f < 0.22 || f > 0.84 ? 'night' : f < 0.32 ? 'dawn' : f < 0.7 ? 'day' : 'dusk';
+    this.el('season').textContent = `${SEASONS[s]} · day ${sim.dayOfSeason()}`;
     this.el('meta').textContent = `${tod[0].toUpperCase() + tod.slice(1)}, ${WEATHER[sim.weather.kind]}`;
     this.el('bar').style.width = `${(((sim.t / YEAR) % 1) * 100).toFixed(1)}%`;
     this.el('pop').textContent = sim.villagers.length;
