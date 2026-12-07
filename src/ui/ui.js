@@ -29,6 +29,7 @@ export class UI {
         <button data-speed="5">5×</button>
         <span class="sep"></span>
         <button data-fs title="Fullscreen (F)">Fullscreen</button>
+        <button data-share title="Share link to this page">Share</button>
       </div>
       <div id="log" class="panel"><div class="h">Events</div><div data-k="log"></div></div>
       <div id="toasts"></div>
@@ -39,6 +40,8 @@ export class UI {
     this.buttons = [...root.querySelectorAll('[data-speed]')];
     for (const b of this.buttons) b.addEventListener('click', () => onSpeed(+b.dataset.speed));
     root.querySelector('[data-fs]').addEventListener('click', () => this.toggleFullscreen());
+    const share = root.querySelector('[data-share]');
+    share.addEventListener('click', () => this.share(share));
     this.logLen = -1;
     this.lastLogT = -1;
   }
@@ -46,6 +49,20 @@ export class UI {
   toggleFullscreen() {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
     else document.exitFullscreen?.().catch(() => {});
+  }
+
+  // Native share sheet where available (mobile), else copy the address to the clipboard.
+  async share(btn) {
+    const url = location.href.split('#')[0];
+    if (navigator.share) return navigator.share({ title: document.title, url }).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(url);
+      btn.textContent = 'Link copied';
+    } catch {
+      prompt('Copy this link:', url);
+      return;
+    }
+    setTimeout(() => (btn.textContent = 'Share'), 2000);
   }
 
   setSpeed(s) {
