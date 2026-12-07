@@ -457,6 +457,9 @@ export class VillagersView {
         this.scene.add(f.root);
         this.figs.set(v.id, f);
       }
+      // position first: the distance cull must use where the villager is now, not where the figure was last drawn
+      const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
+      f.root.position.set(v.x, y, v.z);
       const far = this.camPos.distanceToSquared(f.root.position) > 200 * 200;
       f.root.visible = v.visible && !far;
       if (!f.root.visible) continue;
@@ -464,8 +467,6 @@ export class VillagersView {
       f.last[0] = v.x; f.last[1] = v.z;
       const moving = moved > 0.002 && !v.inBoat;
       const speed = dt > 0 ? moved / dt : 0;
-      const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
-      f.root.position.set(v.x, y, v.z);
       f.root.rotation.y = v.heading;
       this.setProp(f, 'tool', v.tool || (v.task && v.task.tool && v.anim !== 'walk' ? v.task.tool : null));
       this.setProp(f, 'load', v.load);
