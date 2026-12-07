@@ -5,6 +5,8 @@ own over simulated years. Every page load generates a new world (random seed): c
 hills, meadows and forests. Two settlers make camp by the water; more arrive along the road when there
 is food and housing. All geometry and textures are procedural – no downloaded assets.
 
+**Live:** https://bjorkgard.github.io/medieval-living-world/ – deployed by GitHub Actions on every push to `main`.
+
 ## Run
 
 ```bash
