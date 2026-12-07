@@ -6,12 +6,15 @@ const RES = [
   ['food', 'Mat', '#c8a050'], ['iron', 'Järn', '#6a6a78'], ['tools', 'Verktyg', '#7a9ab8'],
 ];
 const WEATHER = { clear: 'klart', cloudy: 'mulet', rain: 'regn', snow: 'snöfall' };
+const NAME_A = ['Ek', 'Björk', 'Lind', 'Ås', 'Sten', 'Al', 'Ulv', 'Hag', 'Tors', 'Frös', 'Ulle', 'Hammar', 'Kvarn', 'Rävs', 'Göt', 'Sigt', 'Väst', 'Norr'];
+const NAME_B = ['by', 'torp', 'sta', 'hem', 'inge', 'stad', 'vik', 'hult', 'ryd', 'löv', 'säter', 'åker', 'tuna', 'köping'];
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 export class UI {
   constructor(root, onSpeed) {
     root.innerHTML = `
       <div id="chron" class="panel">
-        <div class="title">Krönika över byn</div>
+        <div class="title">Krönika över byn ${pick(NAME_A) + pick(NAME_B)}</div>
         <div class="year" data-k="year"></div>
         <div class="season" data-k="season"></div>
         <div class="meta" data-k="meta"></div>
