@@ -13,8 +13,8 @@ import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
 const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
-// builder-seconds multiplier so work is visible: house work 4 * mean STAGE_WORK 1.12 * 4 / 10 builders = ~1.8 s per stage
-const BUILD_PACE = 4;
+// builder-seconds multiplier so work can be watched: house work 4 * mean STAGE_WORK 1.12 * 20 / 3 builders = ~30 s per stage
+const BUILD_PACE = 20;
 const MAX_POP = 90;
 
 export function createSimulation(seed) {
@@ -692,7 +692,7 @@ export class Sim {
   // ---------- daily / seasonal ----------
   daily() {
     const P = this.villagers.length;
-    this.res.food -= P * 0.4 * (this.harsh ? 1.5 : 1);
+    this.res.food -= P * 0.8 * (this.harsh ? 1.5 : 1); // 0.4 per 28 s day, kept per sim-second at the 56 s day
     if (this.res.food < 0) {
       this.res.food = 0;
       if (!this.hunger) this.addLog('Matförråden är tomma – byn hungrar.', true);

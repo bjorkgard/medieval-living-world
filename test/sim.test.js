@@ -1,15 +1,15 @@
 // Headless check of the village simulation (no WebGL): runs the pure sim modules
-// for the sim-time equivalent of 5 real minutes at 5x speed.
+// for the sim-time equivalent of 15 real minutes at 5x speed (builds are slow enough to watch).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, SEASON, abortTask } from '../src/sim/sim.js';
 import { updateVillager, crewPoint } from '../src/sim/villagers.js';
 
-const SIM_SECONDS = 5 * 60 * 5; // 5 min real time at 5x
+const SIM_SECONDS = 15 * 60 * 5; // 15 min real time at 5x
 const SEEDS = [1, 42, 1337, 2024, 90210, 777];
 
 for (const seed of SEEDS) {
-  test(`seed ${seed}: village grows within 5 min at 5x`, () => {
+  test(`seed ${seed}: village grows within 15 min at 5x`, () => {
     const sim = createSimulation(seed);
     const startSeason = sim.snapshot().season;
     const seasons = new Set([startSeason]);
@@ -97,14 +97,14 @@ test('crew: N builders finish a stage ~N times faster than one', () => {
 test('crew: builders skip unreachable crew spots instead of retrying them forever', () => {
   // seed 90210: the nearest free farm spot had no path, so every builder stalled on it
   const sim = createSimulation(90210);
-  for (let t = 0; t < 3000; t += 0.1) sim.update(0.1);
+  for (let t = 0; t < 6000; t += 0.1) sim.update(0.1);
   const built = sim.buildings.filter((b) => b.stage === 5 && !b.initial).length;
-  assert.ok(built >= 10, `>=10 buildings by 3000 s, got ${built}`);
+  assert.ok(built >= 10, `>=10 buildings by 6000 s, got ${built}`);
 });
 
-test('crew: a full crew needs about 2 s per house stage, so the work is visible', () => {
+test('crew: a full crew needs about 10 s per house stage, so the work can be watched', () => {
   const t = stageTime(CREW_MAX);
-  assert.ok(t >= 1.6 && t <= 2.4, `full crew finished house stage 1 in ${t.toFixed(2)} s`);
+  assert.ok(t >= 8 && t <= 11.5, `full crew finished house stage 1 in ${t.toFixed(2)} s`);
 });
 
 test('crew: slots are released after abort and after completion', () => {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-const MIN = +arg('--minutes', 5);
+const MIN = +arg('--minutes', 15);
 const SHOTS = arg('--shots', '');
 const CHROME = arg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const PORT = 5199, DBG = 9339;
@@ -92,8 +92,8 @@ async function main() {
   // brief 01 section 5 growth targets; only meaningful for a full-length run
   const builtN = final.buildings.filter((b) => b.stage === 'complete' && !b.initial).length;
   const goals = [['buildings>=4', builtN >= 4], ['population>=6', final.population >= 6], ['felled>0', final.felledTrees > 0], ['roadCells>0', final.roadCells > 0], ['season change', seasons.size >= 2]];
-  const missed = MIN >= 5 ? goals.filter(([, ok]) => !ok).map(([n]) => n) : [];
-  console.log(MIN >= 5 ? `growth targets: ${missed.length ? 'MISSED ' + missed.join(', ') : 'all met'}` : 'growth targets: SKIPPED (run < 5 min)');
+  const missed = MIN >= 15 ? goals.filter(([, ok]) => !ok).map(([n]) => n) : [];
+  console.log(MIN >= 15 ? `growth targets: ${missed.length ? 'MISSED ' + missed.join(', ') : 'all met'}` : 'growth targets: SKIPPED (run < 15 min)');
   cleanup();
   process.exit(errors.length || missed.length ? 1 : 0);
 }
