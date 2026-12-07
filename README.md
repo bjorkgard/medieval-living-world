@@ -35,10 +35,25 @@ npm run smoke    # optional: drives headless Chrome over CDP at 5x for 15 min (n
   sawmill, windmill, tavern, market, palisade, stone church, keep and finally a stone wall.
 - Roads form from footsteps: grass → path → dirt road → cobbles. Bridges appear where traffic fords the river.
 
+### Food trades
+
+- **Butcher's shop** (from 8 villagers): hunters bring deer carcasses here (meat + a hide); the butcher also
+  takes a sheep from a pen that holds more than six. Meat is cut at the chopping block into food for the counter.
+  Pens gain a lamb each season so the flock keeps up.
+- **Bakery** (from 12, needs the farm): once it stands, half of every harvest is kept as grain. The baker carries
+  grain from the barn (via the windmill for a better yield) to the oven and sells bread at the counter.
+- **Shops**: there is no money. In the afternoon villagers sometimes walk to a counter, buy, and carry a basket
+  home; each purchase moves up to 4 of the shop's stock into the village food store.
+- **Tannery** (from 10, needs the butcher): hides → leather. **Weaver** (from 14, needs a sheep pen): shepherds
+  also gather wool, 2 wool → 1 cloth. **Brewery** (from 16, needs the bakery): grain → ale, delivered to the
+  tavern, where villagers stop for a drink in the evening.
+- The keep needs leather and the stone church needs cloth, but only once the tannery / weaver is finished, so
+  neither can stall waiting for a trade that does not exist yet.
+
 ## Automation hook
 
 `window.__world` returns `{ year, season, day, population, buildings: [{ type, stage }], felledTrees,
-roadCells, resources }`. Stage is one of `staked | foundation | frame | walls | roof | complete`;
+roadCells, resources }` (resources include meat, grain, hides, leather, wool, cloth, ale). Stage is one of `staked | foundation | frame | walls | roof | complete`;
 the starting tent and stockpile carry `initial: true`. Speed buttons have `data-speed="0|1|2|5"`.
 
 ## Layout

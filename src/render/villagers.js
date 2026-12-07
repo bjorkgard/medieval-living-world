@@ -117,6 +117,7 @@ function makeFigure(v) {
 
 // ------------- tools and loads (shared geometry) -------------
 let TOOLS = null, LOADS = null;
+const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket']); // loads held in both hands at hip height
 function initProps() {
   const P = MATS.plain;
   const g = (fn) => { const m = new THREE.Mesh(geo(fn), BODY); m.castShadow = true; return m; };
@@ -139,6 +140,12 @@ function initProps() {
     fish: () => g((K) => { K.cyl(P, 0.2, 0.17, 0.28, 8, 0, -0.62, 0.36, { color: 0x9a7a50 }); for (let i = 0; i < 3; i++) K.ball(P, 0.06, -0.08 + i * 0.08, -0.45, 0.36, { color: 0xa0b0b8, sz: 2.5, detail: 0 }); }),
     sack: () => g((K) => K.ball(P, 0.28, 0, -0.05, -0.28, { color: 0xc8b088, sy: 1.2, detail: 1 })),
     carcass: () => g((K) => { K.ball(P, 0.3, 0, 0.12, 0, { sx: 2.4, color: 0x8a5a3a, detail: 1 }); K.ball(P, 0.12, 0.75, 0.15, 0, { color: 0x7a4a2a, detail: 0 }); }),
+    meat: () => g((K) => { K.box(P, 0.5, 0.06, 0.34, 0, -0.66, 0.36, { color: 0xa08060 }); for (let i = 0; i < 3; i++) K.ball(P, 0.1, -0.14 + i * 0.14, -0.58, 0.36, { sx: 1.4, color: i === 1 ? 0xe8d0c0 : 0xa83a32, detail: 0 }); }),
+    loaves: () => g((K) => { K.cyl(P, 0.24, 0.18, 0.16, 8, 0, -0.66, 0.36, { color: 0x9a7a50 }); for (let i = 0; i < 3; i++) K.ball(P, 0.1, -0.12 + i * 0.12, -0.54, 0.36, { sz: 1.5, color: 0xc88a40, detail: 1 }); }),
+    basket: () => g((K) => { K.cyl(P, 0.2, 0.15, 0.22, 8, 0, -0.64, 0.36, { color: 0xb09060 }); K.cyl(P, 0.012, 0.012, 0.42, 3, 0, -0.42, 0.36, { rz: Math.PI / 2, color: 0x8a6a4a }); K.ball(P, 0.09, 0.05, -0.52, 0.36, { color: 0xc88a40, detail: 0 }); K.ball(P, 0.08, -0.07, -0.52, 0.38, { color: 0xa83a32, detail: 0 }); }),
+    hides: () => g((K) => K.cyl(P, 0.15, 0.15, 1.1, 7, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0x7a5236 })),
+    cloth: () => g((K) => { K.cyl(P, 0.13, 0.13, 1.2, 8, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0xe8dcc0 }); K.cyl(P, 0.135, 0.135, 0.1, 8, 0, 0.12, 0.2, { rx: Math.PI / 2, ry: 0.2, color: 0x4a6a9a }); }),
+    keg: () => g((K) => { K.cyl(P, 0.22, 0.19, 0.48, 9, 0, -0.05, -0.28, { color: 0xa07850 }); for (const y of [-0.2, 0.1]) K.cyl(P, 0.225, 0.225, 0.04, 9, 0, y, -0.28, { color: 0x404040 }); }),
   };
 }
 
@@ -260,9 +267,9 @@ function idle(T, t, seed) {
 
 function carryPose(T, load) {
   T.kl += 0.08; T.kr += 0.08;
-  if (load === 'log' || load === 'planks') { T.ar = -2.6; T.arz = 0.2; T.er = -1.2; T.al *= 0.5; T.cr += 0.1; T.cx += 0.06; }
-  else if (load === 'stone' || load === 'ore' || load === 'fish') { T.al = T.ar = -0.4; T.alz = 0.25; T.arz = -0.25; T.el = T.er = -0.8; T.cx -= 0.08; T.nx += 0.1; }
-  else if (load === 'sack') { T.al = T.ar = -2.2; T.alz = -0.15; T.arz = 0.15; T.el = T.er = -1.7; T.cx += 0.15; }
+  if (load === 'log' || load === 'planks' || load === 'hides' || load === 'cloth') { T.ar = -2.6; T.arz = 0.2; T.er = -1.2; T.al *= 0.5; T.cr += 0.1; T.cx += 0.06; }
+  else if (FRONT.has(load)) { T.al = T.ar = -0.4; T.alz = 0.25; T.arz = -0.25; T.el = T.er = -0.8; T.cx -= 0.08; T.nx += 0.1; }
+  else if (load === 'sack' || load === 'keg') { T.al = T.ar = -2.2; T.alz = -0.15; T.arz = 0.15; T.el = T.er = -1.7; T.cx += 0.15; }
   else if (load === 'carcass') { T.al = T.ar = -2.3; T.alz = -0.35; T.arz = 0.35; T.el = T.er = -1.1; T.cx += 0.12; }
 }
 
@@ -283,7 +290,7 @@ function pose(f, P) {
 }
 
 // where back loads sit on the chest bone (log/planks on the right shoulder, carcass across the shoulders)
-const BACK = { log: [0.34, 0.5, 0], planks: [0.32, 0.5, 0], carcass: [0, 0.52, -0.3] };
+const BACK = { log: [0.34, 0.5, 0], planks: [0.32, 0.5, 0], hides: [0.32, 0.5, 0], cloth: [0.32, 0.5, 0], carcass: [0, 0.52, -0.3] };
 
 export class VillagersView {
   constructor(scene, sim) {
@@ -309,7 +316,7 @@ export class VillagersView {
     const o = make();
     f[objKey] = o;
     if (kind === 'tool') f.hand.add(o);
-    else if (name === 'stone' || name === 'ore' || name === 'fish') f.front.add(o);
+    else if (FRONT.has(name)) f.front.add(o);
     else { f.back.add(o); f.back.position.fromArray(BACK[name] || [0, 0.49, 0]); }
   }
 
@@ -450,6 +457,9 @@ export class VillagersView {
         this.scene.add(f.root);
         this.figs.set(v.id, f);
       }
+      // position first: the distance cull must use where the villager is now, not where the figure was last drawn
+      const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
+      f.root.position.set(v.x, y, v.z);
       const far = this.camPos.distanceToSquared(f.root.position) > 200 * 200;
       f.root.visible = v.visible && !far;
       if (!f.root.visible) continue;
@@ -457,8 +467,6 @@ export class VillagersView {
       f.last[0] = v.x; f.last[1] = v.z;
       const moving = moved > 0.002 && !v.inBoat;
       const speed = dt > 0 ? moved / dt : 0;
-      const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
-      f.root.position.set(v.x, y, v.z);
       f.root.rotation.y = v.heading;
       this.setProp(f, 'tool', v.tool || (v.task && v.task.tool && v.anim !== 'walk' ? v.task.tool : null));
       this.setProp(f, 'load', v.load);
@@ -485,7 +493,9 @@ export class VillagersView {
         r.body.rotation.x = Math.sin(sim.t * 0.5 + r.phase) > 0.3 ? 0.25 : 0; // graze
       }
     }
+    const flock = new Set();
     for (const s of sim.sheep) {
+      flock.add(s.id);
       let r = this.sheep.get(s.id);
       if (!r) { r = makeSheep(s); this.scene.add(r.root); this.sheep.set(s.id, r); }
       const y = sim.terrain.heightAt(s.x, s.z);
@@ -493,6 +503,7 @@ export class VillagersView {
       r.root.rotation.y = s.heading;
       r.body.rotation.x = !s.moving && Math.sin(sim.t * 0.4 + r.phase) > 0 ? 0.18 : 0;
     }
+    for (const [id, r] of this.sheep) if (!flock.has(id)) { this.scene.remove(r.root); this.sheep.delete(id); } // slaughtered
     for (const b of sim.boats) {
       let r = this.boats.get(b.id);
       if (!r) { r = makeBoat(); this.scene.add(r.root); this.boats.set(b.id, r); }
