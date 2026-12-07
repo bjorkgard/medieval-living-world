@@ -13,6 +13,8 @@ import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
 const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
+// builder-seconds multiplier so work is visible: house work 4 * mean STAGE_WORK 1.12 * 4 / 10 builders = ~1.8 s per stage
+const BUILD_PACE = 4;
 const MAX_POP = 90;
 
 export function createSimulation(seed) {
@@ -135,7 +137,7 @@ export class Sim {
     const b = {
       id: this.nextId++, type, model: def.model || type, label: def.label, x, z, rot, w: def.w || 0, d: def.d || 0,
       y: 0, stage, delivered: {}, inTransit: {}, work: 0, active: 0, occupants: [], initial: !!def.initial,
-      variant: this.rng(), startedT: this.t, cells: [], ...extra,
+      variant: this.rng(), startedT: this.t, cells: [], crew: new Map(), ...extra, // crew: villager id -> work slot
     };
     if (!def.ring && type !== 'bridge') {
       const cells = [...this.rectCells(x, z, rot, b.w, b.d)].filter((k) => k >= 0);
@@ -217,7 +219,7 @@ export class Sim {
     return b.stage < 4 && def.stages ? def.stages[b.stage] : [];
   }
   workNeeded(b) {
-    return DEFS[b.type].work * STAGE_WORK[b.stage] * (b.type === 'bridge' ? 1 : 1);
+    return DEFS[b.type].work * STAGE_WORK[b.stage] * BUILD_PACE;
   }
   stageReady(b) {
     return this.stageNeeds(b).every(([r, n]) => (b.delivered[r] || 0) >= n);
@@ -235,6 +237,7 @@ export class Sim {
 
   onComplete(b) {
     b.doneT = this.t;
+    b.crew.clear();
     const big = !['house'].includes(b.type);
     this.addLog(b.type === 'house' ? 'Ett nytt hus står färdigt.' : `${b.label} står färdig.`, big);
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
@@ -620,7 +623,8 @@ export class Sim {
     const foodLow = this.res.food < P * 4;
     const want = [];
     const add = (job, n) => { if (n > 0) want.push([job, n]); };
-    add('builder', projects ? clamp(projects * 2, 1, Math.max(1, Math.round(P * 0.38))) : 0);
+    // up to a full crew (10) per project, capped so food and wood jobs still get villagers
+    add('builder', projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0);
     add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
     add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
     const foodSlots = [
