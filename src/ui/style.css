@@ -32,7 +32,17 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; col
 #chron .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #7aa35a, #d8b46a, #c0602a, #b8c8d8); }
 #chron .pop { margin-top: 10px; font-size: 16px; }
 #chron .pop b { font-family: var(--caps); font-size: 22px; font-weight: normal; color: var(--ink); margin-right: 6px; }
-#res { top: 18px; right: 18px; padding: 10px 14px; display: grid; grid-template-columns: auto auto; gap: 3px 16px; font-size: 15px; }
+.panel button.h {
+  display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; text-align: left;
+  font-family: var(--caps); font-size: 12px; letter-spacing: 0.12em; color: var(--muted);
+}
+.panel button.h:hover { color: var(--gold); }
+.panel button.h::after { float: right; margin-left: 10px; }
+#res { top: 18px; right: 18px; padding: 10px 14px; font-size: 15px; }
+#res .grid { display: grid; grid-template-columns: auto auto; gap: 3px 16px; margin-top: 4px; }
+#res button.h::after { content: '▴'; }
+#res.closed button.h::after { content: '▾'; }
+#res.closed .grid { display: none; }
 #res .k { color: var(--muted); }
 #res .v { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--caps); }
 #res .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
@@ -45,7 +55,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; col
 #controls button.on { border-color: var(--gold); background: rgba(216, 180, 106, 0.22); color: #fff6e0; }
 #controls .sep { width: 1px; height: 22px; background: var(--edge); margin: 0 4px; }
 #log { left: 18px; bottom: 18px; width: 360px; padding: 10px 14px; font-size: 14px; line-height: 1.35; max-height: 34vh; overflow: hidden; }
-#log .h { font-family: var(--caps); font-size: 12px; letter-spacing: 0.12em; color: var(--muted); margin-bottom: 4px; }
+#log button.h { margin-bottom: 4px; }
+#log button.h::after { content: '▴'; }
+#log.big { height: 60vh; max-height: 60vh; }
+#log.big button.h::after { content: '▾'; }
 #log .e { opacity: 0.92; animation: fadein 0.6s ease; }
 #log .e .t { color: var(--gold); font-style: italic; margin-right: 6px; font-size: 12px; }
 #toasts { position: absolute; top: 22px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; }

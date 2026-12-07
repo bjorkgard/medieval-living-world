@@ -21,7 +21,10 @@ export class UI {
         <div class="bar"><i data-k="bar"></i></div>
         <div class="pop"><b data-k="pop"></b>villagers</div>
       </div>
-      <div id="res" class="panel">${RES.map(([k, l, c]) => `<span class="k"><span class="sw" style="background:${c}"></span>${l}</span><span class="v" data-r="${k}">0</span>`).join('')}</div>
+      <div id="res" class="panel">
+        <button class="h" data-toggle="res" aria-expanded="true">Resources</button>
+        <div class="grid">${RES.map(([k, l, c]) => `<span class="k"><span class="sw" style="background:${c}"></span>${l}</span><span class="v" data-r="${k}">0</span>`).join('')}</div>
+      </div>
       <div id="controls" class="panel">
         <button data-speed="0" title="Pause (Space)">Pause</button>
         <button data-speed="1" class="on">1×</button>
@@ -31,7 +34,7 @@ export class UI {
         <button data-fs title="Fullscreen (F)">Fullscreen</button>
         <button data-share title="Share link to this page">Share</button>
       </div>
-      <div id="log" class="panel"><div class="h">Events</div><div data-k="log"></div></div>
+      <div id="log" class="panel"><button class="h" data-toggle="log" aria-expanded="false">Events</button><div data-k="log"></div></div>
       <div id="toasts"></div>
       <div id="hint" class="panel">Drag to rotate · right-drag to pan · scroll to zoom</div>`;
     this.el = (k) => root.querySelector(`[data-k="${k}"]`);
@@ -42,8 +45,17 @@ export class UI {
     root.querySelector('[data-fs]').addEventListener('click', () => this.toggleFullscreen());
     const share = root.querySelector('[data-share]');
     share.addEventListener('click', () => this.share(share));
-    this.logLen = -1;
     this.lastLogT = -1;
+    // Header buttons: Resources collapses/opens, Events expands/shrinks.
+    for (const b of root.querySelectorAll('[data-toggle]')) {
+      b.addEventListener('click', () => {
+        const panel = root.querySelector(`#${b.dataset.toggle}`);
+        const on = panel.classList.toggle(b.dataset.toggle === 'res' ? 'closed' : 'big');
+        b.setAttribute('aria-expanded', String(b.dataset.toggle === 'res' ? !on : on));
+        this.lastLogT = -1; // re-render log at the new length
+      });
+    }
+    this.logEl = root.querySelector('#log');
   }
 
   toggleFullscreen() {
@@ -82,7 +94,7 @@ export class UI {
     const last = sim.log[sim.log.length - 1];
     if (last && last.t !== this.lastLogT) {
       this.lastLogT = last.t;
-      const items = sim.log.slice(-7).reverse();
+      const items = sim.log.slice(this.logEl.classList.contains('big') ? 0 : -7).reverse();
       this.el('log').innerHTML = items.map((e) => `<div class="e"><span class="t">${e.year}, ${e.season.toLowerCase()}</span>${e.msg}</div>`).join('');
     }
     while (sim.toasts.length) {
