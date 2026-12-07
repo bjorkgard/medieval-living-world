@@ -283,7 +283,7 @@ function pose(f, P) {
 }
 
 // where back loads sit on the chest bone (log/planks on the right shoulder, carcass across the shoulders)
-const BACK = { log: [0.2, 0.54, 0], planks: [0.2, 0.54, 0], carcass: [0, 0.52, -0.3] };
+const BACK = { log: [0.34, 0.5, 0], planks: [0.32, 0.5, 0], carcass: [0, 0.52, -0.3] };
 
 export class VillagersView {
   constructor(scene, sim) {
