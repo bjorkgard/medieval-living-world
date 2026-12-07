@@ -1,8 +1,8 @@
 // Building types, construction costs, unlock milestones and Swedish labels.
 export const STAGES = ['staked', 'foundation', 'frame', 'walls', 'roof', 'complete'];
-export const DAY = 28; // sim seconds per day (1x speed)
-export const DAYS_PER_SEASON = 3;
-export const SEASON = DAY * DAYS_PER_SEASON; // 84 s at 1x
+export const DAY = 56; // sim seconds per day (1x speed)
+export const DAYS_PER_SEASON = 9;
+export const SEASON = DAY * DAYS_PER_SEASON; // 504 s at 1x
 export const YEAR = SEASON * 4;
 export const START_YEAR = 1000;
 export const SEASONS = ['Vår', 'Sommar', 'Höst', 'Vinter'];

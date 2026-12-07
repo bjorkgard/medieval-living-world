@@ -15,7 +15,7 @@ npm run dev      # open the printed URL (default http://localhost:5173)
 npm run build    # production build into dist/
 npm run preview  # serve the production build
 npm test         # headless simulation tests (node:test, no browser)
-npm run smoke    # optional: drives headless Chrome over CDP at 5x for 5 min (needs Google Chrome)
+npm run smoke    # optional: drives headless Chrome over CDP at 5x for 15 min (needs Google Chrome)
 ```
 
 ## Controls
@@ -25,7 +25,7 @@ npm run smoke    # optional: drives headless Chrome over CDP at 5x for 5 min (ne
 
 ## What happens
 
-- Time: starts year 1000; seasons Vår → Sommar → Höst → Vinter (84 s per season at 1×, 3 days each).
+- Time: starts year 1000; seasons Vår → Sommar → Höst → Vinter (504 s per season at 1×, 9 days of 56 s each).
   Day/night cycle, weather (rain, snow, cloud), snow cover, autumn colours, bare winter trees.
 - Villagers (agent-based): builders, woodcutters (fell trees, leave stumps, replant), sawyers, quarriers,
   smiths (glowing forge, sparks), fishers (rowing boats), hunters (deer), farmers (plough, sow, harvest),
@@ -52,6 +52,6 @@ src/sim/               simulation (pure JS, runs headless): sim, villagers, anim
 src/render/            three.js views: terrain, water, sky, vegetation, buildings + models, villagers,
                        fields, effects (particles, lights, birds), kit (geometry merge), textures, env
 src/ui/                Swedish overlay
-test/sim.test.js       headless growth test (6 seeds, 5 min at 5x of sim time)
+test/sim.test.js       headless growth test (6 seeds, 15 min at 5x of sim time)
 scripts/smoke.mjs      browser smoke test via Chrome DevTools Protocol
 ```
