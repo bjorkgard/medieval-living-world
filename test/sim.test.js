@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, SEASON, DAY, abortTask } from '../src/sim/sim.js';
 import { updateVillager, crewPoint } from '../src/sim/villagers.js';
+import { TRADE_CAP } from '../src/sim/defs.js';
 
 const SIM_SECONDS = 15 * 60 * 5; // 15 min real time at 5x
 const SEEDS = [1, 42, 1337, 2024, 90210, 777];
@@ -123,44 +124,119 @@ test('crew: slots are released after abort and after completion', () => {
 
 // ---------------------------------------------------------------- food trades
 const TRADES = ['butcher', 'bakery', 'tannery', 'weaver', 'brewery'];
-const TRADE_SEED = 1, TRADE_SECONDS = 12000;
+const GOODS = ['meat', 'grain', 'hides', 'leather', 'wool', 'cloth', 'ale'];
+const TRADE_SEEDS = [1, 2024]; // 2024: a boxed-in builder once leaked bookings and froze every project
+const TRADE_SECONDS = 12000;
 
-test('trades: butcher, bakery, tannery, weaver and brewery are built and work', () => {
-  const sim = createSimulation(TRADE_SEED);
-  const seen = { butcherStock: 0, bakeryStock: 0, leather: 0, cloth: 0, ale: 0 };
+// One 12000 s run per seed, shared by the trade tests below.
+const tradeRuns = new Map();
+function tradeRun(seed) {
+  if (tradeRuns.has(seed)) return tradeRuns.get(seed);
+  const sim = createSimulation(seed);
+  const r = { sim, stockTicks: { butcher: 0, bakery: 0 }, made: { leather: 0, cloth: 0, ale: 0 }, slaughtered: 0, penEmpty: false, max: {}, popAt9000: 0 };
   const penSheep = new Map();
-  let slaughtered = 0, penEmpty = false;
   const waiting = new Map(); // building id -> seconds a stage waited on leather/cloth
   const dt = 0.1;
-  for (let t = 0; t < TRADE_SECONDS; t += dt) {
-    const leather = sim.res.leather, cloth = sim.res.cloth, ale = sim.res.ale;
+  for (let i = 1; i <= TRADE_SECONDS / dt; i++) {
+    const before = { ...sim.res };
     sim.update(dt);
-    if (sim.res.leather > leather) seen.leather++;
-    if (sim.res.cloth > cloth) seen.cloth++;
-    if (sim.res.ale > ale) seen.ale++;
-    const bu = sim.complete('butcher'), ba = sim.complete('bakery');
-    if (bu && bu.stock > 0) seen.butcherStock++;
-    if (ba && ba.stock > 0) seen.bakeryStock++;
+    if (i === 9000 / dt) r.popAt9000 = sim.villagers.length;
+    for (const k of Object.keys(r.made)) if (sim.res[k] > before[k]) r.made[k]++;
+    for (const k of GOODS) r.max[k] = Math.max(r.max[k] ?? 0, sim.res[k]);
+    for (const k of Object.keys(r.stockTicks)) if (sim.complete(k)?.stock > 0) r.stockTicks[k]++;
     for (const pen of sim.completeAll('pen')) {
-      const before = penSheep.get(pen.id);
-      if (before !== undefined && pen.sheep < before) { slaughtered++; if (pen.sheep <= 0) penEmpty = true; }
+      const prev = penSheep.get(pen.id);
+      if (prev !== undefined && pen.sheep < prev) { r.slaughtered++; if (pen.sheep <= 0) r.penEmpty = true; }
       penSheep.set(pen.id, pen.sheep);
     }
     for (const b of sim.buildings) {
       if (b.stage >= 5) { waiting.delete(b.id); continue; }
-      const wants = sim.stageNeeds(b).some(([r, n]) => (r === 'leather' || r === 'cloth') && (b.delivered[r] || 0) < n);
+      const wants = sim.stageNeeds(b).some(([res, n]) => (res === 'leather' || res === 'cloth') && (b.delivered[res] || 0) < n);
       if (wants) waiting.set(b.id, (waiting.get(b.id) || 0) + dt);
     }
   }
-  for (const type of TRADES) assert.ok(sim.complete(type), `${type} built`);
-  assert.ok(seen.butcherStock > 0, 'butcher shop had stock');
-  assert.ok(seen.bakeryStock > 0, 'bakery had stock');
-  assert.ok(sim.sales > 0, `food bought at the shops, got ${sim.sales}`);
-  assert.ok(slaughtered > 0, 'a sheep was slaughtered');
-  assert.ok(!penEmpty, 'pens never emptied');
-  assert.ok(seen.leather > 0 && seen.cloth > 0 && seen.ale > 0, `leather ${seen.leather}, cloth ${seen.cloth}, ale ${seen.ale} production ticks`);
-  const worst = Math.max(0, ...waiting.values());
-  assert.ok(worst < SEASON * 2, `no stage waits on leather/cloth for 2 seasons, worst ${worst.toFixed(0)} s`);
+  r.worstWait = Math.max(0, ...waiting.values());
+  tradeRuns.set(seed, r);
+  return r;
+}
+
+for (const seed of TRADE_SEEDS) {
+  test(`trades seed ${seed}: all five trade buildings are built`, () => {
+    const { sim } = tradeRun(seed);
+    for (const type of TRADES) assert.ok(sim.complete(type), `${type} built`);
+  });
+
+  test(`trades seed ${seed}: population keeps growing to 12000 s`, () => {
+    const { sim, popAt9000 } = tradeRun(seed);
+    const pop = sim.villagers.length;
+    assert.ok(pop >= 40, `>=40 villagers at 12000 s, got ${pop}`);
+    assert.ok(pop > popAt9000, `population grew after 9000 s (${popAt9000} -> ${pop})`);
+  });
+
+  test(`trades seed ${seed}: material bookings match what builders carry`, () => {
+    const { sim } = tradeRun(seed);
+    for (const b of sim.buildings) {
+      for (const [res, n] of Object.entries(b.inTransit)) {
+        const carried = sim.villagers.filter((v) => v.carry?.to === b.id && v.carry.res === res).reduce((a, v) => a + v.carry.n, 0);
+        assert.equal(n, carried, `${b.type} ${res} booked ${n}, carried ${carried}`);
+      }
+    }
+  });
+
+  test(`trades seed ${seed}: shops get stock and sell food`, () => {
+    const { sim, stockTicks } = tradeRun(seed);
+    assert.ok(stockTicks.butcher > 0 && stockTicks.bakery > 0, `stock ticks ${JSON.stringify(stockTicks)}`);
+    assert.ok(sim.sales > 0, `food bought at the shops, got ${sim.sales}`);
+  });
+
+  test(`trades seed ${seed}: the butcher slaughters sheep but never empties a pen`, () => {
+    const { slaughtered, penEmpty } = tradeRun(seed);
+    assert.ok(slaughtered > 0, 'a sheep was slaughtered');
+    assert.ok(!penEmpty, 'pens never emptied');
+  });
+
+  test(`trades seed ${seed}: leather, cloth and ale are produced`, () => {
+    const { made } = tradeRun(seed);
+    assert.ok(made.leather > 0 && made.cloth > 0 && made.ale > 0, `production ticks ${JSON.stringify(made)}`);
+  });
+
+  test(`trades seed ${seed}: no stage waits on leather or cloth for 2 seasons`, () => {
+    const { worstWait } = tradeRun(seed);
+    assert.ok(worstWait < SEASON * 2, `worst wait ${worstWait.toFixed(0)} s`);
+  });
+
+  test(`trades seed ${seed}: trade goods stay bounded`, () => {
+    const { max } = tradeRun(seed);
+    for (const k of GOODS) assert.ok(max[k] <= TRADE_CAP + 2, `${k} peaked at ${max[k].toFixed(1)}`);
+  });
+}
+
+test('trades: the smith keeps his place in a big village with every trade', () => {
+  const sim = createSimulation(3);
+  const { x, z } = sim.site;
+  for (const [i, type] of ['smithy', 'sawmill', 'butcher', 'bakery', 'tannery', 'weaver', 'brewery'].entries()) sim.addBuilding(type, x + 40 + i * 15, z + 40, 0, 5);
+  for (let i = 0; i < 4; i++) sim.addBuilding('house', x - 40 - i * 12, z - 40, 0, 0);
+  for (let i = 0; i < 8; i++) sim.fields.push({ live: true }); // farmers fill the food quota
+  while (sim.villagers.length < 38) sim.spawnVillager(x, z, false);
+  sim.assignJobs();
+  const n = (job) => sim.villagers.filter((v) => v.job === job).length;
+  assert.equal(n('smith'), 1, 'one smith');
+  for (const job of ['tanner', 'weaver', 'brewer', 'butcher', 'baker']) assert.ok(n(job) >= 1, `${job} staffed`);
+});
+
+test('builders: a delivery aborted before pickup releases its booking', () => {
+  const sim = createSimulation(7);
+  const p = sim.findPlot('house');
+  const b = sim.addBuilding('house', p.x, p.z, p.rot, 1); // stage 1 needs planks
+  sim.villagers.length = 0;
+  const v = sim.spawnVillager(...crewPoint(sim, b, 0).slice(0, 2), false);
+  v.job = 'builder';
+  const planks = sim.res.planks;
+  sim.findPath = () => null; // boxed in: the walk to the stockpile fails at once
+  updateVillager(sim, v, 0.1);
+  assert.equal(v.task, null, 'task aborted');
+  assert.equal(b.inTransit.planks || 0, 0, 'booking released');
+  assert.equal(sim.res.planks, planks, 'planks back in the store');
 });
 
 test('trades: leather and cloth are only required once their producer is complete', () => {

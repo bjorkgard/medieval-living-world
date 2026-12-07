@@ -52,6 +52,9 @@ export const DEFS = {
 // Trade materials: a stage asks for them only once the building that makes them is complete.
 export const PRODUCER = { leather: 'tannery', cloth: 'weaver' };
 export const SHOP_CAP = 40; // food a shop counter holds
+export const TRADE_CAP = 12; // store limit for meat, grain, hides, wool, leather, cloth and ale
+export const BATCH = 4; // meat a butcher cuts or grain a baker bakes per task
+export const PEN_KEEP = 6; // the butcher slaughters only from a pen with more sheep than this
 
 export const HOME_TYPES = new Set(['tent', 'house', 'tavern']);
 export const MILESTONES = Object.entries(DEFS).filter(([, d]) => d.minPop).map(([type, d]) => ({ type, ...d }));

@@ -1,5 +1,5 @@
 // Villager behaviour: job task planners + a small action executor (go / work / do / boat / field / sleep).
-import { DEFS, SEASON, SHOP_CAP } from './defs.js';
+import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, PEN_KEEP } from './defs.js';
 import { WATER_DEEP } from '../world/terrain.js';
 
 const go = (x, z) => ({ k: 'go', x, z });
@@ -176,18 +176,21 @@ function errandTask(sim, v) {
 function shopTask(sim, v, b) {
   const [kx, kz, cx, cz] = counterSpots(sim, b);
   const [hx, hz] = homeDoor(sim, sim.byId(v.home));
+  // booked now, so a crowd of shoppers never walks to a counter that others have already emptied
+  const n = Math.min(4, Math.floor(b.stock));
+  b.stock -= n;
+  let bought = false;
   return task([
     go(cx, cz),
     work(2, 'talk', null, [kx, kz]),
     doit(() => {
-      const n = Math.min(4, Math.floor(b.stock));
-      if (n < 1) return false;
-      b.stock -= n; sim.res.food += n; sim.sales += n;
+      bought = true;
+      sim.res.food += n; sim.sales += n;
       v.load = 'basket';
     }),
     go(hx, hz),
     doit(() => { v.load = null; }),
-  ]);
+  ], () => { if (!bought) b.stock += n; });
 }
 
 function tavernTask(sim, v, t) {
@@ -216,7 +219,7 @@ function butcherTask(sim, v) {
   if (!b) return null;
   const full = b.stock >= SHOP_CAP;
   if (!full && sim.res.meat >= 1) {
-    const n = Math.min(4, Math.floor(sim.res.meat));
+    const n = Math.min(BATCH, Math.floor(sim.res.meat));
     sim.res.meat -= n;
     const block = sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 1.0);
     const [sx, sz] = sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 0.1);
@@ -228,9 +231,9 @@ function butcherTask(sim, v) {
       doit(() => { done = true; b.stock += n * 1.5; v.load = 'meat'; }),
       go(kx, kz),
       doit(() => { v.load = null; }),
-    ], () => { if (!done) sim.res.meat += n; });
+    ], () => { if (!done) { sim.res.meat += n; spill(sim, 'meat'); } });
   }
-  const pen = !full && sim.completeAll('pen').find((p) => p.sheep > 6);
+  const pen = !full && sim.completeAll('pen').find((p) => p.sheep > PEN_KEEP);
   const sheep = pen && sim.sheep.find((s) => s.pen === pen.id);
   if (sheep) {
     const [gx, gz] = sim.doorOf(pen);
@@ -240,14 +243,14 @@ function butcherTask(sim, v) {
       work(2, 'kneel', null, [sheep.x, sheep.z]),
       doit(() => {
         const i = sim.sheep.indexOf(sheep);
-        if (i < 0 || pen.sheep <= 6) return false;
+        if (i < 0 || pen.sheep <= PEN_KEEP) return false;
         sim.sheep.splice(i, 1);
         pen.sheep--;
         v.load = 'carcass';
       }),
       walk(gx, gz),
       ...dropAt(sim, v, b, 'meat', 5),
-      doit(() => { sim.res.hides += 1; }),
+      doit(() => { sim.res.hides = Math.min(TRADE_CAP, sim.res.hides + 1); }),
     ]);
   }
   return counterTask(sim, v, b);
@@ -257,7 +260,7 @@ function bakerTask(sim, v) {
   const b = sim.complete('bakery');
   if (!b) return null;
   if (b.stock >= SHOP_CAP || sim.res.grain < 1) return counterTask(sim, v, b);
-  const n = Math.min(4, Math.floor(sim.res.grain));
+  const n = Math.min(BATCH, Math.floor(sim.res.grain));
   sim.res.grain -= n;
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const mill = sim.complete('mill');
@@ -275,12 +278,12 @@ function bakerTask(sim, v) {
     doit(() => { done = true; b.stock += n * (mill ? 2 : 1.5); v.load = 'loaves'; }),
     go(kx, kz),
     doit(() => { v.load = null; }),
-  ], () => { if (!done) sim.res.grain += n; });
+  ], () => { if (!done) { sim.res.grain += n; spill(sim, 'grain'); } });
 }
 
 function tannerTask(sim, v) {
   const b = sim.complete('tannery');
-  if (!b || sim.res.hides < 1) return null;
+  if (!b || sim.res.hides < 1 || sim.res.leather >= TRADE_CAP) return null;
   sim.res.hides -= 1;
   const [hx, hz] = sim.doorOf(sim.complete('butcher') || sim.stockpile);
   const vat = sim.toWorld(b, b.w / 2 + 1.2, 0);
@@ -298,7 +301,7 @@ function tannerTask(sim, v) {
 
 function weaverTask(sim, v) {
   const b = sim.complete('weaver');
-  if (!b || sim.res.wool < 2) return null;
+  if (!b || sim.res.wool < 2 || sim.res.cloth >= TRADE_CAP) return null;
   sim.res.wool -= 2;
   const [px, pz] = sim.doorOf(sim.complete('pen') || sim.stockpile);
   const loom = sim.toWorld(b, -b.w * 0.2, b.d / 2 + 0.8);
@@ -316,7 +319,7 @@ function weaverTask(sim, v) {
 
 function brewerTask(sim, v) {
   const b = sim.complete('brewery');
-  if (!b || sim.res.grain < 1 || sim.res.ale >= 30) return null;
+  if (!b || sim.res.grain < 1 || sim.res.ale >= TRADE_CAP) return null;
   sim.res.grain -= 1;
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const kettle = sim.toWorld(b, b.w / 2 + 1.1, 0);
@@ -331,7 +334,7 @@ function brewerTask(sim, v) {
     work(6, 'tend', 'staff', kettle, () => { b.active = 1; }),
     doit(() => { done = true; sim.res.ale += 2; if (tav) v.load = 'keg'; }),
     ...(tav ? [go(...sim.doorOf(tav)), doit(() => { v.load = null; })] : []),
-  ], () => { if (!done) sim.res.grain += 1; });
+  ], () => { if (!done) { sim.res.grain += 1; spill(sim, 'grain'); } });
 }
 
 function festivalTask(sim, v) {
@@ -349,9 +352,14 @@ function idleTask(sim, v) {
   return task([go(pt[0] + Math.cos(a) * r, pt[1] + Math.sin(a) * r), work(4 + sim.rng() * 5, 'talk', null, [s.x, s.z])]);
 }
 
+// Meat or grain above TRADE_CAP goes straight into the food store, so neither piles up while the village is short.
+function spill(sim, res) {
+  if ((res === 'meat' || res === 'grain') && sim.res[res] > TRADE_CAP) { sim.res.food += sim.res[res] - TRADE_CAP; sim.res[res] = TRADE_CAP; }
+}
+
 function dropAt(sim, v, b, res, n) {
   const [dx, dz] = sim.doorOf(b);
-  return [go(dx, dz), doit(() => { sim.res[res] += n; v.load = null; v.carry = null; })];
+  return [go(dx, dz), doit(() => { sim.res[res] += n; spill(sim, res); v.load = null; v.carry = null; })];
 }
 
 function woodcutterTask(sim, v, forBuilder = false) {
@@ -510,8 +518,8 @@ function hunterTask(sim, v) {
     }),
     go(deer.x + 0.8, deer.z + 0.8),
     work(1.6, 'kneel', null, [deer.x, deer.z]),
-    doit(() => { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.7; v.load = 'carcass'; v.carry = { res: butcher ? 'meat' : 'food', n: 7 }; }),
-    ...(butcher ? [...dropAt(sim, v, butcher, 'meat', 7), doit(() => { sim.res.hides += 1; })] : dropAt(sim, v, sim.sinkOf('food'), 'food', 7)),
+    doit(() => { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.7; v.load = 'carcass'; v.carry = { res: 'food', n: 7 }; }), // a dropped carcass is eaten, not cut
+    ...(butcher ? [...dropAt(sim, v, butcher, 'meat', 7), doit(() => { sim.res.hides = Math.min(TRADE_CAP, sim.res.hides + 1); })] : dropAt(sim, v, sim.sinkOf('food'), 'food', 7)),
   ], () => { if (hit && deer.state === 'dead') { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.5; } });
 }
 
@@ -574,7 +582,7 @@ function farmerTask(sim, v) {
     const barn = sim.byId(f.farm) || sim.stockpile;
     const crop = (total * rows.length) / f.rows;
     const grain = sim.complete('bakery') ? crop / 2 : 0; // half the harvest is kept as grain for the baker
-    actions.push(...dropAt(sim, v, barn, 'food', crop - grain), doit(() => { sim.res.grain += grain; }));
+    actions.push(...dropAt(sim, v, barn, 'food', crop - grain), doit(() => { sim.res.grain += grain; spill(sim, 'grain'); }));
   }
   const t = task(actions, () => { if (f.busy === v.id) f.busy = 0; });
   t.tool = tool;
@@ -592,7 +600,7 @@ function shepherdTask(sim, v) {
     go(gx, gz),
     ...pts.flatMap((p) => [{ k: 'walk', x: p[0], z: p[1], anim: 'walk', speed: 0.5 }, work(2.5, 'tend', 'staff')]),
     walk(gx, gz),
-    doit(() => { sim.res.food += 0.35 * (pen.sheep || 0); if (sim.complete('weaver')) sim.res.wool += 0.2 * (pen.sheep || 0); }),
+    doit(() => { sim.res.food += 0.35 * (pen.sheep || 0); if (sim.complete('weaver')) sim.res.wool = Math.min(TRADE_CAP, sim.res.wool + 0.2 * (pen.sheep || 0)); }),
   ]);
 }
 
@@ -617,9 +625,10 @@ function builderTask(sim, v) {
       const [sx, sz] = sim.doorOf(src);
       const [wx, wz] = workPoint(sim, b);
       const load = { planks: 'planks', stone: 'stone', logs: 'log', tools: 'sack', leather: 'hides', cloth: 'cloth' }[res];
+      v.carry = { res, n: take, to: b.id }; // booked now, so an abort before pickup gives it back
       return task([
         go(sx, sz),
-        doit(() => { v.load = load; v.carry = { res, n: take, to: b.id }; }),
+        doit(() => { v.load = load; }),
         go(wx, wz),
         doit(() => {
           if (!sim.buildings.includes(b)) return false;

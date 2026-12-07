@@ -632,7 +632,8 @@ export class Sim {
     add('builder', projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0);
     add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
     add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
-    // one per trade building, ahead of the food quota so a large crew cannot crowd them out
+    // the smith and one per trade building go ahead of the food quota, so a large crew cannot crowd them out
+    add('smith', this.complete('smithy') ? 1 : 0);
     add('tanner', this.complete('tannery') ? 1 : 0);
     add('weaver', this.complete('weaver') ? 1 : 0);
     add('brewer', this.complete('brewery') ? 1 : 0);
@@ -653,7 +654,6 @@ export class Sim {
       foodWant -= n;
     }
     add('quarrier', P >= 3 ? 1 + (P >= 12) + (P >= 26) : 0);
-    add('smith', this.complete('smithy') ? 1 : 0);
     // priority-truncated quotas, then stable assignment (keep current job if still wanted)
     let left = P;
     for (const w of want) { w[1] = Math.min(w[1], left); left -= w[1]; }
@@ -736,8 +736,6 @@ export class Sim {
       this.res.iron += 3; this.res.tools += 2;
       this.addLog('A travelling merchant trades iron and tools for furs.', true);
     }
-    // one lamb per pen each season keeps the flock up while the butcher takes sheep
-    for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < PEN_CAP) spawnSheep(this, pen, 1);
     if (s === 3) for (const f of this.fields) if (f.state !== 'grass' && f.state !== 'plowed') { f.state = 'grass'; f.growth = 0; f.progress = 0; f.row = 0; }
   }
 
