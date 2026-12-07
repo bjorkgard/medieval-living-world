@@ -1,0 +1,723 @@
+// Procedural building models. Each model returns six stage groups
+// (0 stakes, 1 foundation, 2 frame, 3 walls, 4 roof, 5 details) + construction props + effect anchors.
+import * as THREE from 'three';
+import { Kit, MATS } from './kit.js';
+import { mulberry32 } from '../core/rng.js';
+
+const TIMBER = 0x8a7060, WOOD = 0xb89a78;
+const PITCH = 0.85; // ~49 degrees, steep Nordic roofs
+
+function kits() {
+  return [new Kit(), new Kit(), new Kit(), new Kit(), new Kit(), new Kit(), new Kit()]; // 6 = props
+}
+
+function stakes(K, w, d) {
+  for (const [x, z] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]]) K.box(MATS.planks, 0.08, 0.9, 0.08, x, 0.45, z, { color: 0xd0b090 });
+  const c = 0xf0ead8;
+  K.box(MATS.plain, w, 0.02, 0.02, 0, 0.7, d / 2, { color: c });
+  K.box(MATS.plain, w, 0.02, 0.02, 0, 0.7, -d / 2, { color: c });
+  K.box(MATS.plain, 0.02, 0.02, d, w / 2, 0.7, 0, { color: c });
+  K.box(MATS.plain, 0.02, 0.02, d, -w / 2, 0.7, 0, { color: c });
+}
+
+function props(K, w, d, rng) {
+  // stacked planks and a stone heap beside the site
+  const px = -w / 2 - 1.6, pz = d / 2 + 0.4;
+  for (let i = 0; i < 5; i++) K.box(MATS.planks, 2.2, 0.08, 0.26, px, 0.06 + i * 0.09, pz + (i % 2) * 0.05, { color: 0xffffff, ts: 1 });
+  for (let i = 0; i < 7; i++) K.ball(MATS.stone, 0.22 + rng() * 0.12, px + (rng() - 0.5) * 1.2, 0.15, pz - 1.4 + (rng() - 0.5) * 0.8, { detail: 0 });
+  // simple scaffolding poles
+  for (const [x, z] of [[-w / 2 - 0.7, d / 2 + 0.7], [w / 2 + 0.7, d / 2 + 0.7], [w / 2 + 0.7, -d / 2 - 0.7], [-w / 2 - 0.7, -d / 2 - 0.7]]) {
+    K.cyl(MATS.timber, 0.06, 0.07, 4.4, 5, x, 2.2, z, { color: 0xc8b090 });
+  }
+  K.box(MATS.planks, w + 1.6, 0.06, 0.5, 0, 1.6, d / 2 + 0.7, { color: 0xe0c8a0, ts: 1 });
+  K.box(MATS.planks, w + 1.6, 0.06, 0.5, 0, 1.6, -d / 2 - 0.7, { color: 0xe0c8a0, ts: 1 });
+}
+
+function plinth(K, w, d, h = 0.45) {
+  K.box(MATS.stone, w + 0.3, h + 1.4, d + 0.3, 0, h / 2 - 0.7, 0, { color: 0xd8d0c4, ts: 2 });
+}
+
+// Half-timbered storey: timber skeleton in F (frame kit), plaster infill + openings in W.
+function storey(F, W, w, d, H, y0, o, rng) {
+  const t = 0.2, pro = 0.06;
+  const tint = o.plaster ?? 0xffffff;
+  W.box(MATS.plaster, w - 0.04, H, d - 0.04, 0, y0 + H / 2, 0, { color: tint, ts: 2.5 });
+  const beam = (bw, bh, bd, x, y, z, rot = {}) => F.box(MATS.timber, bw, bh, bd, x, y, z, { ts: 1.2, color: TIMBER, rotUV: bh > bw && bh > bd, ...rot });
+  for (const sz of [1, -1]) {
+    const z = sz * (d / 2 + pro - t / 2 + 0.03);
+    beam(w + 0.1, t, t, 0, y0 + t / 2, z);
+    beam(w + 0.1, t, t, 0, y0 + H - t / 2, z);
+    beam(w, t * 0.8, t * 0.8, 0, y0 + H * 0.48, z);
+  }
+  for (const sx of [1, -1]) {
+    const x = sx * (w / 2 + pro - t / 2 + 0.03);
+    beam(t, t, d + 0.1, x, y0 + t / 2, 0);
+    beam(t, t, d + 0.1, x, y0 + H - t / 2, 0);
+    beam(t * 0.8, t * 0.8, d, x, y0 + H * 0.48, 0);
+  }
+  // posts
+  const nx = Math.max(2, Math.round(w / 1.5));
+  for (let i = 0; i <= nx; i++) {
+    const x = -w / 2 + (i / nx) * w;
+    for (const sz of [1, -1]) beam(t, H, t, x, y0 + H / 2, sz * (d / 2 + pro - t / 2 + 0.03));
+  }
+  const nz = Math.max(2, Math.round(d / 1.5));
+  for (let i = 1; i < nz; i++) {
+    const z = -d / 2 + (i / nz) * d;
+    for (const sx of [1, -1]) beam(t, H, t, sx * (w / 2 + pro - t / 2 + 0.03), y0 + H / 2, z);
+  }
+  // diagonal braces in the end bays (the classic look)
+  const bayW = w / nx;
+  const bl = Math.hypot(bayW, H * 0.48);
+  const ba = Math.atan2(bayW, H * 0.48);
+  for (const sz of [1, -1]) {
+    const z = sz * (d / 2 + pro - t / 2 + 0.03);
+    beam(t * 0.7, bl, t * 0.7, -w / 2 + bayW / 2, y0 + H * 0.24, z, { rz: -ba });
+    beam(t * 0.7, bl, t * 0.7, w / 2 - bayW / 2, y0 + H * 0.24, z, { rz: ba });
+    if (o.crossBraces) {
+      beam(t * 0.6, bl, t * 0.6, -w / 2 + bayW * 1.5, y0 + H * 0.74, z, { rz: ba });
+      beam(t * 0.6, bl, t * 0.6, w / 2 - bayW * 1.5, y0 + H * 0.74, z, { rz: -ba });
+    }
+  }
+  const bayD = d / nz;
+  const bl2 = Math.hypot(bayD, H * 0.48), ba2 = Math.atan2(bayD, H * 0.48);
+  for (const sx of [1, -1]) {
+    const x = sx * (w / 2 + pro - t / 2 + 0.03);
+    beam(t * 0.7, bl2, t * 0.7, x, y0 + H * 0.24, -d / 2 + bayD / 2, { rx: ba2 });
+    beam(t * 0.7, bl2, t * 0.7, x, y0 + H * 0.24, d / 2 - bayD / 2, { rx: -ba2 });
+  }
+  // windows
+  const winMat = () => (rng() < 0.7 ? MATS.window : MATS.windowDim);
+  const shutter = o.shutter ?? 0x6a8a5a;
+  const windowAt = (x, y, z, facing) => {
+    const sx = facing === 'x' ? 0.1 : 0.72, sz = facing === 'x' ? 0.72 : 0.1;
+    W.box(winMat(), sx, 0.62, sz, x, y, z, { ts: 1 });
+    // mullion cross
+    F.box(MATS.timber, facing === 'x' ? 0.13 : 0.06, 0.62, facing === 'x' ? 0.06 : 0.13, x, y, z, { color: TIMBER, ts: 1 });
+    F.box(MATS.timber, facing === 'x' ? 0.13 : 0.74, 0.06, facing === 'x' ? 0.74 : 0.13, x, y, z, { color: TIMBER, ts: 1 });
+    F.box(MATS.timber, facing === 'x' ? 0.18 : 0.9, 0.08, facing === 'x' ? 0.9 : 0.18, x, y - 0.36, z, { color: TIMBER, ts: 1 });
+    // open shutters
+    for (const s of [-1, 1]) {
+      if (facing === 'x') F.box(MATS.planks, 0.04, 0.64, 0.36, x + Math.sign(x) * 0.12, y, z + s * 0.56, { color: shutter, ts: 1, ry: s * 0.4 });
+      else F.box(MATS.planks, 0.36, 0.64, 0.04, x + s * 0.56, y, z + Math.sign(z) * 0.12, { color: shutter, ts: 1, ry: -s * 0.4 });
+    }
+    if (o.flowers && rng() < 0.6 && facing !== 'x') {
+      W.box(MATS.planks, 0.8, 0.14, 0.2, x, y - 0.46, z + Math.sign(z) * 0.14, { color: 0x9a7050, ts: 1 });
+      for (let i = 0; i < 5; i++) W.ball(MATS.plain, 0.07, x - 0.3 + i * 0.15, y - 0.34, z + Math.sign(z) * 0.15, { color: [0xd83030, 0xf0c020, 0xe060a0][i % 3], detail: 0 });
+    }
+  };
+  const winY = y0 + H * 0.62;
+  const slots = Math.max(1, nx - 1);
+  for (let i = 0; i < slots; i++) {
+    const x = -w / 2 + bayW * (i + 1.5) - bayW / 2;
+    if (o.door !== undefined && Math.abs(x - o.door) < 1.0) continue;
+    if (rng() < 0.8) windowAt(x, winY, d / 2 + 0.05, 'z');
+    if (rng() < 0.6) windowAt(x, winY, -d / 2 - 0.05, 'z');
+  }
+  if (rng() < 0.7) windowAt(w / 2 + 0.05, winY, 0, 'x');
+  if (rng() < 0.5) windowAt(-w / 2 - 0.05, winY, 0, 'x');
+}
+
+function door(F, W, x, y0, z, h = 1.95, wd = 1.0, col = 0xa07a58) {
+  W.box(MATS.planks, wd, h, 0.12, x, y0 + h / 2, z, { color: col, ts: 1.2 });
+  F.box(MATS.timber, wd + 0.3, 0.18, 0.2, x, y0 + h + 0.09, z + 0.02, { color: TIMBER, ts: 1 });
+  F.box(MATS.timber, 0.15, h, 0.2, x - wd / 2 - 0.07, y0 + h / 2, z + 0.02, { color: TIMBER, ts: 1 });
+  F.box(MATS.timber, 0.15, h, 0.2, x + wd / 2 + 0.07, y0 + h / 2, z + 0.02, { color: TIMBER, ts: 1 });
+  W.box(MATS.iron, 0.06, 0.06, 0.06, x + wd * 0.3, y0 + 1.0, z + 0.08, { color: 0x333333 });
+  // threshold step
+  F.box(MATS.stone, wd + 0.5, 0.2, 0.6, x, y0 - 0.1, z + 0.35, { color: 0xc0b8a8, ts: 1 });
+}
+
+function gableRoof(K, mat, w, d, yEave, o = {}) {
+  const over = o.over ?? 0.55, eave = o.eave ?? 0.6;
+  const tanp = Math.tan(o.pitch ?? PITCH);
+  const span = d + eave * 2;
+  const rise = (span / 2) * tanp;
+  const base = yEave - eave * tanp; // slab underside meets the wall top
+  const thick = mat === MATS.thatch ? 0.38 : 0.16;
+  K.roof(mat, w + over * 2, span, rise, thick, 0, base, 0, { color: o.color ?? 0xffffff, ts: mat === MATS.thatch ? 2.2 : 1.6 });
+  if (mat === MATS.thatch) {
+    K.cyl(MATS.thatch, 0.34, 0.34, w + over * 2 + 0.1, 8, 0, base + rise + 0.26, 0, { rz: Math.PI / 2, color: 0xb09060, ts: 1.5 });
+  } else {
+    K.box(MATS.timber, w + over * 2 + 0.1, 0.16, 0.3, 0, base + rise + 0.14, 0, { color: 0x6a5040, ts: 1 });
+  }
+  return (d / 2) * tanp; // gable height above the eave line
+}
+
+function gables(F, W, w, d, y, rise, tint = 0xffffff, mat = MATS.plaster) {
+  for (const s of [1, -1]) {
+    W.gable(mat, d, rise, 0.12, s * (w / 2 - 0.02), y, 0, { color: tint, ts: 2.5 });
+    if (mat === MATS.plaster) {
+      // gable timbers: king post + collar
+      F.box(MATS.timber, 0.2, rise * 0.9, 0.2, s * (w / 2 + 0.06), y + rise * 0.45, 0, { color: TIMBER, ts: 1, rotUV: true });
+      F.box(MATS.timber, 0.2, 0.18, d * 0.5, s * (w / 2 + 0.06), y + rise * 0.5, 0, { color: TIMBER, ts: 1 });
+    }
+  }
+}
+
+function chimney(K, x, z, yBase, top) {
+  const h = top - yBase;
+  K.box(MATS.stone, 0.75, h, 0.75, x, yBase + h / 2, z, { color: 0xc8beb0, ts: 1.5 });
+  K.box(MATS.stone, 0.95, 0.18, 0.95, x, top, z, { color: 0xb0a898, ts: 1.5 });
+  return [x, top + 0.3, z];
+}
+
+function barrel(K, x, y, z, s = 1) {
+  K.cyl(MATS.planks, 0.3 * s, 0.26 * s, 0.75 * s, 10, x, y + 0.375 * s, z, { color: 0xa07850, ts: 1 });
+  K.cyl(MATS.iron, 0.31 * s, 0.31 * s, 0.05 * s, 10, x, y + 0.2 * s, z, { color: 0x404040 });
+  K.cyl(MATS.iron, 0.31 * s, 0.31 * s, 0.05 * s, 10, x, y + 0.6 * s, z, { color: 0x404040 });
+}
+function crate(K, x, y, z, s = 0.6, ry = 0) {
+  K.box(MATS.planks, s, s, s, x, y + s / 2, z, { color: 0xc0a080, ts: 1, ry });
+}
+function woodpile(K, x, z, len, rng, ry = 0) {
+  const c = Math.cos(ry), s = Math.sin(ry);
+  for (let r = 0; r < 3; r++)
+    for (let i = 0; i < 5 - r; i++) {
+      const lx = (i - (4 - r) / 2) * 0.24, ly = 0.13 + r * 0.21;
+      K.cyl(MATS.timber, 0.11, 0.11, len, 6, x + lx * c, ly, z - lx * s, { rx: Math.PI / 2, ry, color: 0xd0b090 + Math.floor(rng() * 3) * 0x000808, ts: 1 });
+    }
+}
+
+// ---------------------------------------------------------------- models
+function house(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  const two = b.variant > 0.55;
+  const thatched = b.variant < 0.8;
+  const H = 2.5, y0 = 0.45;
+  const tints = [0xffffff, 0xf6ead0, 0xf0e0c8, 0xfff4e0, 0xe8e4dc];
+  const tint = tints[Math.floor(rng() * tints.length)];
+  const shutter = [0x5f7f4f, 0x4f6a8a, 0x8a4a3a, 0x7a6a40][Math.floor(rng() * 4)];
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, y0);
+  const doorX = (rng() - 0.5) * (w * 0.3);
+  storey(K[2], K[3], w, d, H, y0, { plaster: tint, door: doorX, shutter, flowers: true }, rng);
+  door(K[2], K[3], doorX, y0, d / 2 + 0.07);
+  let top = y0 + H;
+  let ww = w, dd = d;
+  if (two) {
+    ww = w + 0.5; dd = d + 0.5;
+    // jetty: joist ends under the overhang
+    for (let i = 0; i < Math.round(ww / 0.7); i++) K[2].box(MATS.timber, 0.14, 0.18, dd + 0.1, -ww / 2 + 0.35 + i * 0.7, top + 0.09, 0, { color: TIMBER, ts: 1 });
+    storey(K[2], K[3], ww, dd, H * 0.95, top + 0.18, { plaster: tint, shutter, crossBraces: true }, rng);
+    top += 0.18 + H * 0.95;
+  }
+  const roofMat = thatched ? MATS.thatch : MATS.shingle;
+  const rise = gableRoof(K[4], roofMat, ww, dd, top, { color: thatched ? 0xffffff : 0xffffff });
+  gables(K[2], K[3], ww, dd, top, rise, tint);
+  const cx = (rng() < 0.5 ? -1 : 1) * (ww / 2 - 1.0);
+  const smoke = chimney(K[4], cx, 0.4, top - 0.6, top + rise * 0.75 + 0.9);
+  // details
+  woodpile(K[5], -w / 2 - 0.45, -0.6, 1.6, rng, Math.PI / 2);
+  if (rng() < 0.6) barrel(K[5], w / 2 + 0.55, 0, d / 2 - 0.5);
+  if (rng() < 0.5) K[5].box(MATS.planks, 1.4, 0.08, 0.35, doorX + 1.6, 0.45, d / 2 + 0.55, { color: 0xb09070, ts: 1 });
+  props(K[6], w, d, rng);
+  return { K, smoke: [smoke], lights: [[doorX + 0.75, y0 + 2.1, d / 2 + 0.3]] };
+}
+
+function tent() {
+  const K = kits();
+  const L = 3.2, W = 2.6, H = 2.0;
+  const a = Math.atan2(H, W / 2), s = Math.hypot(H, W / 2);
+  for (const sg of [1, -1]) K[5].box(MATS.fabric, L, 0.04, s, 0, H / 2, sg * W / 4, { rx: sg * (Math.PI / 2 - a) * 1, color: 0xd8c8a0 });
+  K[5].cyl(MATS.timber, 0.05, 0.05, L + 0.6, 5, 0, H, 0, { rz: Math.PI / 2, color: 0xa08060 });
+  for (const x of [-L / 2 - 0.2, L / 2 + 0.2]) K[5].cyl(MATS.timber, 0.05, 0.05, H + 0.1, 5, x, H / 2, 0, { color: 0xa08060 });
+  K[5].box(MATS.fabric, 0.8, 0.15, 1.6, 0.6, 0.08, 0, { color: 0x6a4a3a });
+  barrel(K[5], -L / 2 - 0.6, 0, 1.2, 0.9);
+  crate(K[5], -L / 2 - 0.5, 0, -1.1, 0.55, 0.3);
+  return { K };
+}
+
+function stockpile(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  for (let i = 0; i <= 6; i++) {
+    const x = -w / 2 + (i / 6) * w;
+    K[5].cyl(MATS.timber, 0.07, 0.08, 1.0, 5, x, 0.5, -d / 2, { color: 0xb09070 });
+  }
+  K[5].box(MATS.timber, w, 0.08, 0.08, 0, 0.8, -d / 2, { color: 0xb09070 });
+  K[5].box(MATS.timber, w, 0.08, 0.08, 0, 0.45, -d / 2, { color: 0xb09070 });
+  // small lean-to shelter at the back
+  for (const x of [-w / 2 + 0.3, -w / 2 + 2.6]) for (const z of [-d / 2 + 0.3, -d / 2 + 2.0]) K[5].cyl(MATS.timber, 0.07, 0.08, 2.1, 5, x, 1.05, z, { color: 0xb09070 });
+  K[5].box(MATS.planks, 2.8, 0.08, 2.4, -w / 2 + 1.45, 2.05, -d / 2 + 1.15, { rx: -0.15, color: 0xc0a080, ts: 1 });
+  crate(K[5], -w / 2 + 0.9, 0, -d / 2 + 0.9, 0.6, 0.2);
+  crate(K[5], -w / 2 + 1.6, 0, -d / 2 + 0.8, 0.5, -0.3);
+  barrel(K[5], -w / 2 + 2.2, 0, -d / 2 + 1.5);
+  void rng;
+  return { K, piles: true };
+}
+
+function sawpit(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  K[1].box(MATS.planks, 4.2, 0.3, 1.2, 0, 0.0, 0, { color: 0x403020, ts: 1 });
+  // trestles
+  for (const x of [-1.4, 1.4]) {
+    for (const s of [-1, 1]) K[2].box(MATS.timber, 0.12, 1.5, 0.12, x, 0.7, s * 0.35, { rx: s * 0.25, color: 0xb09070, ts: 1 });
+    K[2].box(MATS.timber, 0.16, 0.16, 1.0, x, 1.35, 0, { color: 0xb09070, ts: 1 });
+  }
+  K[3].cyl(MATS.timber, 0.25, 0.27, 4.4, 9, 0, 1.6, 0, { rz: Math.PI / 2, color: 0xc0a070 });
+  // lean-to roof
+  for (const [x, z, h] of [[-w / 2 + 0.2, -d / 2 + 0.2, 2.9], [w / 2 - 0.2, -d / 2 + 0.2, 2.9], [-w / 2 + 0.2, d / 2 - 0.2, 2.3], [w / 2 - 0.2, d / 2 - 0.2, 2.3]]) K[2].cyl(MATS.timber, 0.08, 0.09, h, 6, x, h / 2, z, { color: 0xb09070 });
+  K[4].box(MATS.shingle, w + 0.4, 0.12, d + 0.4, 0, 2.65, 0, { rx: 0.14, ts: 1.6 });
+  woodpile(K[5], w / 2 + 0.8, 0, 2.2, rng, 0);
+  K[5].box(MATS.planks, 1.8, 0.4, 0.5, -w / 2 - 0.7, 0.2, 0.8, { color: 0xffffff, ts: 1 });
+  props(K[6], w, d, rng);
+  return { K, piles: true };
+}
+
+function sawmill(b, rng, sim) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.35);
+  const H = 3.2;
+  for (let i = 0; i <= 4; i++) for (const s of [-1, 1]) K[2].box(MATS.timber, 0.25, H, 0.25, -w / 2 + (i / 4) * w, 0.35 + H / 2, s * d / 2, { color: TIMBER, ts: 1 });
+  K[2].box(MATS.timber, w + 0.3, 0.25, 0.25, 0, 0.35 + H, d / 2, { color: TIMBER, ts: 1 });
+  K[2].box(MATS.timber, w + 0.3, 0.25, 0.25, 0, 0.35 + H, -d / 2, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.planks, w, H, 0.12, 0, 0.35 + H / 2, -d / 2, { color: 0x9a6a50, ts: 2 });
+  K[3].box(MATS.planks, 0.12, H, d, -w / 2, 0.35 + H / 2, 0, { color: 0x9a6a50, ts: 2 });
+  // saw frame + carriage
+  K[3].box(MATS.timber, 0.2, 2.6, 0.2, 0.8, 1.6, -0.6, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.timber, 0.2, 2.6, 0.2, 0.8, 1.6, 0.6, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.timber, 0.2, 0.2, 1.4, 0.8, 2.9, 0, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.planks, w - 1.2, 0.2, 0.8, 0.4, 0.9, 0, { color: 0xb09070, ts: 1 });
+  K[3].cyl(MATS.timber, 0.28, 0.3, 4.2, 9, -0.5, 1.3, 0, { rz: Math.PI / 2, color: 0xc0a070 });
+  const rise = gableRoof(K[4], MATS.shingle, w, d, 0.35 + H, { pitch: 0.6 });
+  gables(K[2], K[4], w, d, 0.35 + H, rise, 0x9a6a50, MATS.planks);
+  woodpile(K[5], -w / 2 - 1.0, 1.0, 3, rng, 0);
+  woodpile(K[5], -w / 2 - 1.0, -1.4, 3, rng, 0);
+  for (let i = 0; i < 6; i++) K[5].box(MATS.planks, 3, 0.08, 1.0, w / 2 + 1.4, 0.05 + i * 0.09, 0.5, { color: 0xffffff, ts: 1, ry: Math.PI / 2 });
+  props(K[6], w, d, rng);
+  // waterwheel if water close
+  let wheel = null;
+  const T = sim.terrain;
+  const k = T.cellOf(b.x, b.z);
+  if (k >= 0 && T.waterDist[k] < 9) {
+    wheel = new THREE.Group();
+    const WK = new Kit();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      WK.box(MATS.planks, 0.5, 0.06, 1.0, Math.cos(a) * 1.7, Math.sin(a) * 1.7, 0, { rz: a, color: 0x9a7a5a, ts: 1 });
+      WK.box(MATS.timber, 0.08, 1.7, 0.08, Math.cos(a) * 0.85, Math.sin(a) * 0.85, 0.4, { rz: a - Math.PI / 2, color: TIMBER, ts: 1 });
+      WK.box(MATS.timber, 0.08, 1.7, 0.08, Math.cos(a) * 0.85, Math.sin(a) * 0.85, -0.4, { rz: a - Math.PI / 2, color: TIMBER, ts: 1 });
+    }
+    WK.cyl(MATS.timber, 0.25, 0.25, 1.2, 8, 0, 0, 0, { rx: Math.PI / 2, color: TIMBER });
+    wheel.add(WK.build());
+    wheel.position.set(w / 2 + 0.9, 1.1, 0);
+    wheel.rotation.y = Math.PI / 2;
+  }
+  return { K, piles: true, wheel, smoke: [] };
+}
+
+function dock(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.3);
+  const H = 2.3;
+  for (const [x, z] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]]) K[2].box(MATS.timber, 0.2, H, 0.2, x, 0.3 + H / 2, z, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.planks, w, H, d, 0, 0.3 + H / 2, 0, { color: 0x8a6a50, ts: 2 });
+  door(K[2], K[3], 0, 0.3, d / 2 + 0.07, 1.8, 0.9);
+  K[3].box(MATS.windowDim, 0.6, 0.5, 0.1, w / 2 - 1.1, 1.8, d / 2 + 0.05);
+  const rise = gableRoof(K[4], MATS.shingle, w, d, 0.3 + H, { pitch: 0.75 });
+  gables(K[2], K[4], w, d, 0.3 + H, rise, 0x8a6a50, MATS.planks);
+  // pier into the water (behind the hut, -z)
+  const L = b.pierLen || 8;
+  const deckY = (b.deck ?? 0.6) - b.y;
+  for (let s = 0; s <= L; s += 2) for (const x of [-0.9, 0.9]) K[1].cyl(MATS.timber, 0.12, 0.13, 3.5, 6, x, deckY - 1.6, -d / 2 - s, { color: 0x6a5040 });
+  K[3].box(MATS.planks, 2.1, 0.12, L + 0.6, 0, deckY, -d / 2 - L / 2, { color: 0xb09878, ts: 1, ry: 0, rotUV: true });
+  // net drying rack + barrels
+  for (const x of [-w / 2 - 1.2, -w / 2 - 3.4]) K[5].cyl(MATS.timber, 0.05, 0.05, 2, 5, x, 1, 1.0, { color: 0x9a7a5a });
+  K[5].box(MATS.fabric, 2.2, 1.3, 0.02, -w / 2 - 2.3, 1.2, 1.0, { color: 0x6a6050 });
+  barrel(K[5], w / 2 + 0.6, 0, 0.8);
+  barrel(K[5], w / 2 + 0.5, 0, -0.2, 0.85);
+  crate(K[5], 0.6, deckY - 0.0, -d / 2 - L + 1.2, 0.5, 0.4);
+  props(K[6], w, d, rng);
+  return { K, smoke: [], lights: [[0.9, deckY + 1.6, -d / 2 - L + 0.3]] };
+}
+
+function farm(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.35);
+  const H = 3.4;
+  const red = 0x9a3a2a;
+  for (let i = 0; i <= 5; i++) for (const s of [-1, 1]) K[2].box(MATS.timber, 0.25, H, 0.25, -w / 2 + (i / 5) * w, 0.35 + H / 2, s * (d / 2 + 0.05), { color: 0x6a5040, ts: 1 });
+  K[3].box(MATS.planks, w, H, d, 0, 0.35 + H / 2, 0, { color: red, ts: 2 });
+  // big barn doors (ajar) with white trim
+  K[3].box(MATS.planks, 1.6, 2.8, 0.1, -0.85, 0.35 + 1.4, d / 2 + 0.2, { color: 0x7a2e22, ts: 1.5, ry: -0.35 });
+  K[3].box(MATS.planks, 1.6, 2.8, 0.1, 0.85, 0.35 + 1.4, d / 2 + 0.06, { color: 0x7a2e22, ts: 1.5 });
+  K[2].box(MATS.plain, 3.6, 0.15, 0.16, 0, 0.35 + 2.9, d / 2 + 0.08, { color: 0xf0ece0 });
+  for (const s of [-1, 1]) K[2].box(MATS.plain, 0.15, 2.9, 0.16, s * 1.75, 0.35 + 1.45, d / 2 + 0.08, { color: 0xf0ece0 });
+  for (const s of [-1, 1]) for (const z of [-d / 4, d / 4]) K[2].box(MATS.plain, 0.15, H, 0.15, s * (w / 2 + 0.05), 0.35 + H / 2, z, { color: 0xf0ece0 });
+  K[3].box(MATS.windowDim, 0.7, 0.6, 0.1, w / 2 - 1.5, 2.6, d / 2 + 0.05);
+  const rise = gableRoof(K[4], MATS.thatch, w, d, 0.35 + H, { pitch: 0.9 });
+  gables(K[2], K[3], w, d, 0.35 + H, rise, red, MATS.planks);
+  // hay stack, cart, fence bits
+  K[5].ball(MATS.thatch, 1.3, -w / 2 - 2.2, 0.9, 1.0, { sy: 1.1, color: 0xe0c070 });
+  K[5].cone(MATS.thatch, 1.25, 1.1, 10, -w / 2 - 2.2, 2.4, 1.0, { color: 0xd0b060 });
+  // cart
+  K[5].box(MATS.planks, 2.2, 0.12, 1.2, w / 2 + 2, 0.75, 1.2, { color: 0xb09070, ts: 1 });
+  for (const s of [-1, 1]) K[5].box(MATS.planks, 2.2, 0.4, 0.06, w / 2 + 2, 0.95, 1.2 + s * 0.6, { color: 0xa08060, ts: 1 });
+  for (const s of [-1, 1]) K[5].cyl(MATS.timber, 0.45, 0.45, 0.1, 10, w / 2 + 2, 0.45, 1.2 + s * 0.72, { rx: Math.PI / 2, color: 0x6a5040 });
+  K[5].box(MATS.timber, 1.6, 0.08, 0.08, w / 2 + 3.8, 0.6, 1.2, { color: 0x8a7060, rz: 0.25, ts: 1 });
+  barrel(K[5], -w / 2 + 0.6, 0, d / 2 + 0.6);
+  props(K[6], w, d, rng);
+  return { K, smoke: [], piles: 'food' };
+}
+
+function well(b, rng) {
+  const K = kits();
+  stakes(K[0], 2.6, 2.6);
+  K[1].cyl(MATS.stone, 1.0, 1.05, 0.3, 14, 0, 0.0, 0, { color: 0xb8b0a0, ts: 1 });
+  K[2].cyl(MATS.timber, 0.07, 0.08, 2.3, 6, -0.95, 1.15, 0, { color: TIMBER });
+  K[2].cyl(MATS.timber, 0.07, 0.08, 2.3, 6, 0.95, 1.15, 0, { color: TIMBER });
+  K[3].cyl(MATS.stone, 0.95, 1.0, 0.9, 14, 0, 0.45, 0, { color: 0xd0c8b8, ts: 1, open: true });
+  K[3].cyl(MATS.stone, 0.8, 0.8, 0.9, 14, 0, 0.45, 0, { color: 0xa09888, ts: 1, open: true });
+  K[3].cyl(MATS.water, 0.8, 0.8, 0.05, 14, 0, 0.5, 0, { color: 0x203840 });
+  K[3].cyl(MATS.stone, 1.02, 1.02, 0.1, 14, 0, 0.92, 0, { color: 0xc0b8a8, ts: 1 });
+  K[3].cyl(MATS.timber, 0.1, 0.1, 2.1, 8, 0, 1.75, 0, { rz: Math.PI / 2, color: 0x9a7a5a });
+  gableRoof(K[4], MATS.shingle, 2.0, 1.4, 2.25, { pitch: 0.75, over: 0.2, eave: 0.25 });
+  K[5].cyl(MATS.planks, 0.18, 0.15, 0.3, 8, 0.3, 1.2, 0, { color: 0x8a6a4a });
+  K[5].cyl(MATS.plain, 0.01, 0.01, 0.45, 3, 0.3, 1.5, 0, { color: 0xc0b090 });
+  barrel(K[5], 1.3, 0, 0.6, 0.7);
+  void rng;
+  return { K };
+}
+
+function smithy(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.3);
+  const H = 2.6;
+  for (const [x, z] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2], [0, d / 2], [0, -d / 2]]) K[2].box(MATS.timber, 0.26, H, 0.26, x, 0.3 + H / 2, z, { color: TIMBER, ts: 1 });
+  K[2].box(MATS.timber, w + 0.3, 0.24, 0.24, 0, 0.3 + H, d / 2, { color: TIMBER, ts: 1 });
+  K[2].box(MATS.timber, w + 0.3, 0.24, 0.24, 0, 0.3 + H, -d / 2, { color: TIMBER, ts: 1 });
+  // stone back + side walls, front open
+  K[3].box(MATS.stone, w, H, 0.4, 0, 0.3 + H / 2, -d / 2 + 0.2, { color: 0xd0c8b8, ts: 2 });
+  K[3].box(MATS.stone, 0.4, H, d, -w / 2 + 0.2, 0.3 + H / 2, 0, { color: 0xd0c8b8, ts: 2 });
+  K[3].box(MATS.stone, 0.4, 1.2, d, w / 2 - 0.2, 0.9, 0, { color: 0xd0c8b8, ts: 2 });
+  // forge
+  const fx = -w / 2 + 1.4, fz = -d / 2 + 1.2;
+  K[3].box(MATS.stone, 1.8, 0.95, 1.5, fx, 0.3 + 0.48, fz, { color: 0xb0a898, ts: 1 });
+  K[3].box(MATS.glow, 1.0, 0.1, 0.8, fx, 0.3 + 1.0, fz + 0.1);
+  K[3].box(MATS.stone, 1.4, 1.4, 1.0, fx, 0.3 + 1.7, fz - 0.25, { color: 0xb0a898, ts: 1 });
+  // anvil on a stump
+  const ax = w * 0.18, az = 0.2;
+  K[3].cyl(MATS.timber, 0.3, 0.32, 0.55, 8, ax, 0.3 + 0.27, az, { color: 0x9a7a5a });
+  K[3].box(MATS.iron, 0.6, 0.18, 0.25, ax, 0.3 + 0.64, az, { color: 0x3a3a3e });
+  K[3].box(MATS.iron, 0.3, 0.14, 0.18, ax - 0.4, 0.3 + 0.68, az, { color: 0x3a3a3e });
+  // bellows + quench barrel + tool rack
+  K[3].box(MATS.fabric, 0.9, 0.3, 0.6, fx + 1.3, 0.3 + 0.9, fz + 0.2, { color: 0x5a3a2a, rz: 0.2 });
+  barrel(K[3], w / 2 - 1.0, 0.3, -d / 2 + 0.9, 0.9);
+  K[3].box(MATS.planks, 1.6, 1.0, 0.06, 0.6, 0.3 + 1.5, -d / 2 + 0.43, { color: 0x8a6a50, ts: 1 });
+  for (let i = 0; i < 5; i++) K[3].box(MATS.iron, 0.05, 0.5, 0.05, 0.0 + i * 0.3, 0.3 + 1.5, -d / 2 + 0.5, { color: 0x404040 });
+  const rise = gableRoof(K[4], MATS.shingle, w, d, 0.3 + H, { pitch: 0.65 });
+  gables(K[2], K[4], w, d, 0.3 + H, rise, 0x8a6a50, MATS.planks);
+  const sm = chimney(K[4], fx, fz - 0.25, 0.3 + 2.4, 0.3 + H + rise + 1.0);
+  K[5].box(MATS.planks, 0.9, 0.6, 0.06, w / 2 + 0.3, 2.2, d / 2 + 0.3, { color: 0x6a4a30, ts: 1 });
+  K[5].box(MATS.iron, 0.4, 0.4, 0.04, w / 2 + 0.3, 2.2, d / 2 + 0.34, { color: 0x202020 });
+  woodpile(K[5], w / 2 + 0.6, -0.8, 1.6, rng, Math.PI / 2);
+  props(K[6], w, d, rng);
+  return { K, smoke: [sm], sparks: [[fx, 0.3 + 1.15, fz + 0.1], [ax, 0.3 + 0.8, az]], forge: [fx, 0.3 + 1.4, fz + 0.4], lights: [[fx, 0.3 + 1.6, fz + 0.6]] };
+}
+
+function pen(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  const post = (x, z) => K[2].cyl(MATS.timber, 0.07, 0.08, 1.25, 5, x, 0.6, z, { color: 0xa08060 });
+  const per = [];
+  for (let i = 0; i <= Math.round(w / 1.6); i++) per.push([-w / 2 + (i / Math.round(w / 1.6)) * w, -d / 2], [-w / 2 + (i / Math.round(w / 1.6)) * w, d / 2]);
+  for (let i = 1; i < Math.round(d / 1.6); i++) per.push([-w / 2, -d / 2 + (i / Math.round(d / 1.6)) * d], [w / 2, -d / 2 + (i / Math.round(d / 1.6)) * d]);
+  for (const [x, z] of per) post(x, z);
+  for (const y of [0.45, 0.95]) {
+    K[3].box(MATS.timber, w, 0.07, 0.07, 0, y, -d / 2, { color: 0xb09070, ts: 1 });
+    K[3].box(MATS.timber, w / 2 - 0.8, 0.07, 0.07, -w / 4 - 0.4, y, d / 2, { color: 0xb09070, ts: 1 });
+    K[3].box(MATS.timber, w / 2 - 0.8, 0.07, 0.07, w / 4 + 0.4, y, d / 2, { color: 0xb09070, ts: 1 });
+    K[3].box(MATS.timber, 0.07, 0.07, d, -w / 2, y, 0, { color: 0xb09070, ts: 1 });
+    K[3].box(MATS.timber, 0.07, 0.07, d, w / 2, y, 0, { color: 0xb09070, ts: 1 });
+  }
+  // shelter in the back corner
+  for (const [x, z, h] of [[-w / 2 + 0.3, -d / 2 + 0.3, 2.2], [-w / 2 + 3.3, -d / 2 + 0.3, 2.2], [-w / 2 + 0.3, -d / 2 + 2.6, 1.8], [-w / 2 + 3.3, -d / 2 + 2.6, 1.8]]) K[2].cyl(MATS.timber, 0.07, 0.08, h, 5, x, h / 2, z, { color: 0xa08060 });
+  K[4].box(MATS.thatch, 3.8, 0.25, 2.9, -w / 2 + 1.8, 2.05, -d / 2 + 1.45, { rx: 0.15, ts: 2 });
+  K[5].box(MATS.planks, 1.8, 0.35, 0.5, w / 2 - 1.5, 0.18, -d / 2 + 1, { color: 0x9a7a5a, ts: 1 });
+  K[5].ball(MATS.thatch, 0.6, -w / 2 + 1.5, 0.3, -d / 2 + 1.4, { sy: 0.6, color: 0xe0c070 });
+  void rng;
+  return { K };
+}
+
+function chapel(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.4);
+  const H = 3.0, tar = 0x6a4a36;
+  for (const [x, z] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]]) K[2].box(MATS.timber, 0.3, H, 0.3, x, 0.4 + H / 2, z, { color: 0x4a3426, ts: 1 });
+  K[3].box(MATS.planks, w, H, d, 0, 0.4 + H / 2, 0, { color: tar, ts: 1.5 });
+  door(K[2], K[3], 0, 0.4, d / 2 + 0.07, 2.2, 1.2, 0x5a3a28);
+  for (const x of [-w / 2 + 1.3, w / 2 - 1.3]) for (const s of [1, -1]) K[3].box(MATS.window, 0.45, 1.1, 0.1, x, 2.4, s * (d / 2 + 0.05));
+  const rise = gableRoof(K[4], MATS.shingle, w, d, 0.4 + H, { pitch: 1.0, color: 0xd0c0b0 });
+  gables(K[2], K[4], w, d, 0.4 + H, rise, tar, MATS.planks);
+  // bell turret on the ridge
+  const ty = 0.4 + H + rise;
+  K[4].box(MATS.planks, 1.1, 1.3, 1.1, w / 2 - 1.2, ty + 0.3, 0, { color: tar, ts: 1 });
+  K[4].cone(MATS.shingle, 0.95, 1.8, 4, w / 2 - 1.2, ty + 1.85, 0, { ry: Math.PI / 4, color: 0xc0b0a0 });
+  K[5].box(MATS.iron, 0.06, 0.8, 0.06, w / 2 - 1.2, ty + 3.1, 0, { color: 0x222222 });
+  K[5].box(MATS.iron, 0.4, 0.06, 0.06, w / 2 - 1.2, ty + 3.2, 0, { color: 0x222222 });
+  K[5].box(MATS.iron, 0.06, 0.8, 0.06, -w / 2 - 0.05, 0.4 + H + rise * 0.6, 0, { color: 0x222222 });
+  // little graveyard crosses
+  for (let i = 0; i < 4; i++) {
+    const x = -w / 2 - 1.5 - (i % 2) * 1.2, z = -1.5 + Math.floor(i / 2) * 1.6;
+    K[5].box(MATS.timber, 0.08, 0.8, 0.08, x, 0.4, z, { color: 0x8a7060 });
+    K[5].box(MATS.timber, 0.4, 0.08, 0.08, x, 0.6, z, { color: 0x8a7060 });
+  }
+  props(K[6], w, d, rng);
+  return { K, lights: [[0.9, 2.6, d / 2 + 0.3]] };
+}
+
+function tavern(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  const H = 2.6, y0 = 0.5;
+  const tint = 0xf4e6c8;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, y0);
+  const doorX = -w * 0.18;
+  storey(K[2], K[3], w, d, H, y0, { plaster: tint, door: doorX, shutter: 0x7a3a2a, flowers: true }, rng);
+  door(K[2], K[3], doorX, y0, d / 2 + 0.07, 2.0, 1.3, 0x7a4a2a);
+  const ww = w + 0.6, dd = d + 0.6, y1 = y0 + H + 0.2;
+  for (let i = 0; i < Math.round(ww / 0.7); i++) K[2].box(MATS.timber, 0.15, 0.2, dd + 0.1, -ww / 2 + 0.35 + i * 0.7, y0 + H + 0.1, 0, { color: TIMBER, ts: 1 });
+  storey(K[2], K[3], ww, dd, H, y1, { plaster: tint, shutter: 0x7a3a2a, crossBraces: true, flowers: true }, rng);
+  const top = y1 + H;
+  const rise = gableRoof(K[4], MATS.shingle, ww, dd, top, { pitch: 0.9, color: 0xe8d8c8 });
+  gables(K[2], K[3], ww, dd, top, rise, tint);
+  // dormer-ish chimneys
+  const s1 = chimney(K[4], -ww / 2 + 1.2, -0.6, top - 0.5, top + rise * 0.8 + 1.0);
+  const s2 = chimney(K[4], ww / 2 - 1.6, 0.5, top - 0.5, top + rise * 0.7 + 1.0);
+  // sign bracket
+  K[5].box(MATS.iron, 1.3, 0.06, 0.06, doorX + 1.4, y0 + 2.75, d / 2 + 0.65, { color: 0x222222, ry: Math.PI / 2 });
+  // benches, table, barrels, lantern
+  K[5].box(MATS.planks, 2.4, 0.1, 0.9, w / 2 - 2.2, 0.85, d / 2 + 1.6, { color: 0xa08060, ts: 1 });
+  for (const s of [-1, 1]) K[5].box(MATS.planks, 2.4, 0.08, 0.35, w / 2 - 2.2, 0.48, d / 2 + 1.6 + s * 0.75, { color: 0xa08060, ts: 1 });
+  for (const x of [-1, 1]) K[5].box(MATS.timber, 0.1, 0.8, 0.6, w / 2 - 2.2 + x, 0.4, d / 2 + 1.6, { color: 0x7a6050, ts: 1 });
+  barrel(K[5], -w / 2 + 0.5, 0, d / 2 + 0.7);
+  barrel(K[5], -w / 2 + 1.2, 0, d / 2 + 0.8, 0.9);
+  barrel(K[5], -w / 2 + 0.85, 0.72, d / 2 + 0.75, 0.85);
+  K[5].box(MATS.window, 0.18, 0.28, 0.18, doorX - 0.95, y0 + 2.2, d / 2 + 0.25);
+  props(K[6], w, d, rng);
+  // hanging sign: separate animated object
+  const sign = new THREE.Group();
+  const SK = new Kit();
+  SK.box(MATS.planks, 0.06, 0.75, 1.0, 0, -0.55, 0, { color: 0x6a4428, ts: 1 });
+  SK.cyl(MATS.iron, 0.012, 0.012, 0.25, 3, 0, -0.1, 0.4, { color: 0x222222 });
+  SK.cyl(MATS.iron, 0.012, 0.012, 0.25, 3, 0, -0.1, -0.4, { color: 0x222222 });
+  // painted tankard on the sign
+  SK.cyl(MATS.plain, 0.15, 0.13, 0.32, 8, 0.05, -0.55, 0, { rz: Math.PI / 2, color: 0xe0b040 });
+  SK.cyl(MATS.plain, 0.15, 0.13, 0.32, 8, -0.05, -0.55, 0, { rz: Math.PI / 2, color: 0xe0b040 });
+  sign.add(SK.build());
+  sign.position.set(doorX + 1.95, y0 + 2.75, d / 2 + 0.65);
+  return { K, smoke: [s1, s2], sign, lights: [[doorX - 0.95, y0 + 2.2, d / 2 + 0.4]] };
+}
+
+function market(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  // stone market cross in the middle
+  K[1].box(MATS.stone, 1.8, 0.4, 1.8, 0, 0.2, 0, { color: 0xc8c0b0, ts: 1 });
+  K[1].box(MATS.stone, 1.2, 0.35, 1.2, 0, 0.55, 0, { color: 0xc8c0b0, ts: 1 });
+  K[2].box(MATS.stone, 0.4, 3.2, 0.4, 0, 2.2, 0, { color: 0xd0c8b8, ts: 1 });
+  K[2].box(MATS.stone, 1.2, 0.3, 0.3, 0, 3.2, 0, { color: 0xd0c8b8, ts: 1 });
+  const colors = [0xc03028, 0x2848a0, 0x2a7a3a, 0xd0a020, 0x8a2a7a, 0xc06020];
+  const goods = [0xd03020, 0x60a030, 0xe0c040, 0x8a5a30, 0xd08040, 0xa0a8b0];
+  const n = 6;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + 0.3;
+    const r = 5.5;
+    const cx = Math.cos(a) * r, cz = Math.sin(a) * r;
+    const ry = -a + Math.PI / 2;
+    const c = Math.cos(ry), s = Math.sin(ry);
+    const P = (lx, lz) => [cx + lx * c + lz * s, cz - lx * s + lz * c];
+    for (const [lx, lz, h] of [[-1.2, -0.7, 2.4], [1.2, -0.7, 2.4], [-1.2, 0.8, 2.0], [1.2, 0.8, 2.0]]) {
+      const [x, z] = P(lx, lz);
+      K[2].cyl(MATS.timber, 0.06, 0.07, h, 5, x, h / 2, z, { color: 0x9a7a5a });
+    }
+    const [tx, tz] = P(0, 0.55);
+    K[3].box(MATS.planks, 2.5, 0.85, 0.6, tx, 0.42, tz, { ry, color: 0xb09070, ts: 1 });
+    const [ax, az] = P(0, 0.1);
+    K[4].box(MATS.cloth, 2.8, 0.04, 2.0, ax, 2.25, az, { ry, rx: -0.2, color: colors[i % colors.length], ts: 1.2 });
+    for (let g = 0; g < 4; g++) {
+      const [gx, gz] = P(-0.8 + g * 0.55, 0.55);
+      if (g % 2) crate(K[5], gx, 0.85, gz, 0.4, ry);
+      else for (let k = 0; k < 4; k++) K[5].ball(MATS.plain, 0.09, gx + (rng() - 0.5) * 0.3, 0.95 + (k > 2 ? 0.1 : 0), gz + (rng() - 0.5) * 0.25, { color: goods[(i + g) % goods.length], detail: 0 });
+    }
+    const [bx, bz] = P(1.6, -0.3);
+    barrel(K[5], bx, 0, bz, 0.8);
+  }
+  return { K, lights: [[0, 3.6, 0.3]] };
+}
+
+function church(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.5);
+  const H = 6.5, y0 = 0.5;
+  const tw = 5.2, tx = -w / 2 + tw / 2; // tower at the west end
+  // scaffolding as "frame" for stone buildings
+  for (let i = 0; i <= 6; i++) for (const s of [-1, 1]) K[2].cyl(MATS.timber, 0.06, 0.07, H + 1, 5, -w / 2 + (i / 6) * w, (H + 1) / 2, s * (d / 2 + 0.7), { color: 0xc8b090 });
+  K[3].box(MATS.stone, w - tw, H, d, tw / 2, y0 + H / 2, 0, { color: 0xe8e0d0, ts: 2.5 });
+  // buttresses
+  for (let i = 0; i <= 4; i++) for (const s of [-1, 1]) K[3].box(MATS.stone, 0.6, H * 0.8, 0.8, -w / 2 + tw + (i / 4) * (w - tw - 0.3), y0 + H * 0.4, s * (d / 2 + 0.35), { color: 0xd8d0c0, ts: 2 });
+  // lancet windows
+  for (let i = 0; i < 4; i++) for (const s of [-1, 1]) {
+    const x = -w / 2 + tw + 1.4 + i * ((w - tw - 2) / 3.5);
+    K[3].box(MATS.window, 0.6, 2.2, 0.12, x, y0 + H * 0.55, s * (d / 2 + 0.03));
+    K[3].cone(MATS.window, 0.3, 0.5, 4, x, y0 + H * 0.55 + 1.35, s * (d / 2 + 0.03), { ry: Math.PI / 4 });
+  }
+  // east rose window
+  K[3].cyl(MATS.window, 0.8, 0.8, 0.12, 12, w / 2 + 0.02, y0 + H * 0.7, 0, { rz: Math.PI / 2 });
+  // tower
+  const TH = 15;
+  K[3].box(MATS.stone, tw, TH, tw, tx, y0 + TH / 2, 0, { color: 0xe0d8c8, ts: 2.5 });
+  for (const s of [-1, 1]) {
+    K[3].box(MATS.windowDim, 0.7, 1.6, 0.12, tx, y0 + TH - 2.0, s * (tw / 2 + 0.03));
+    K[3].box(MATS.windowDim, 0.12, 1.6, 0.7, tx + s * (tw / 2 + 0.03), y0 + TH - 2.0, 0);
+  }
+  K[3].box(MATS.stone, tw + 0.3, 0.3, tw + 0.3, tx, y0 + TH, 0, { color: 0xc8c0b0, ts: 2 });
+  // portal
+  K[3].box(MATS.planks, 1.5, 2.6, 0.15, tx, y0 + 1.3, tw / 2 + 0.05, { color: 0x6a4428, ts: 1 });
+  K[3].box(MATS.stone, 2.1, 0.4, 0.3, tx, y0 + 2.8, tw / 2 + 0.1, { color: 0xc0b8a8, ts: 1 });
+  const rise = gableRoof(K[4], MATS.shingle, w - tw, d, y0 + H, { pitch: 1.0, color: 0x9a9aa8, over: 0.3 });
+  void rise;
+  for (const c of K[4].parts.get(MATS.shingle) || []) c.translate(tw / 2, 0, 0);
+  for (const c of K[4].parts.get(MATS.timber) || []) c.translate(tw / 2, 0, 0);
+  K[4].gable(MATS.stone, d, (d / 2) * Math.tan(1.0), 0.3, w / 2 - 0.1, y0 + H, 0, { color: 0xe8e0d0, ts: 2.5 });
+  K[4].cone(MATS.shingle, tw * 0.78, 8, 4, tx, y0 + TH + 4.1, 0, { ry: Math.PI / 4, color: 0x8a9098 });
+  K[5].box(MATS.iron, 0.1, 1.4, 0.1, tx, y0 + TH + 8.7, 0, { color: 0xc0a040 });
+  K[5].box(MATS.iron, 0.7, 0.1, 0.1, tx, y0 + TH + 8.9, 0, { color: 0xc0a040 });
+  for (let i = 0; i < 6; i++) {
+    const x = w / 2 + 1.5 + (i % 3) * 1.3, z = -2 + Math.floor(i / 3) * 2.2;
+    K[5].box(MATS.stone, 0.5, 0.8, 0.15, x, 0.4, z, { color: 0xb0aaa0, ts: 1 });
+  }
+  props(K[6], w, d, rng);
+  return { K, lights: [[tx + 1.1, y0 + 2.4, tw / 2 + 0.4], [tx - 1.1, y0 + 2.4, tw / 2 + 0.4]] };
+}
+
+function mill(b, rng) {
+  const K = kits();
+  stakes(K[0], 6, 6);
+  K[1].cyl(MATS.stone, 2.9, 3.1, 1.6, 14, 0, -0.2, 0, { color: 0xc8c0b0, ts: 2 });
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    K[2].cyl(MATS.timber, 0.08, 0.1, 8.5, 5, Math.cos(a) * 2.4, 4.2, Math.sin(a) * 2.4, { color: 0xc8b090, rz: Math.cos(a) * 0.06, rx: -Math.sin(a) * 0.06 });
+  }
+  K[3].cyl(MATS.plaster, 1.95, 2.7, 8, 14, 0, 4.6, 0, { color: 0xf2ece0, ts: 2.5 });
+  K[3].box(MATS.planks, 1.0, 1.9, 0.12, 0, 1.55, 2.62, { color: 0x7a5030, ts: 1, rx: -0.09 });
+  K[3].box(MATS.window, 0.45, 0.6, 0.1, 0, 5.2, 2.33, { rx: -0.09 });
+  K[3].box(MATS.windowDim, 0.45, 0.6, 0.1, 0, 3.7, -2.45, { rx: 0.09 });
+  K[3].box(MATS.planks, 2.6, 0.12, 1.2, 0, 3.0, 2.9, { color: 0xa08060, ts: 1 });
+  K[4].cone(MATS.shingle, 2.35, 2.8, 14, 0, 8.6 + 1.4, 0, { color: 0xd0c0b0 });
+  K[4].cyl(MATS.timber, 0.16, 0.2, 2.0, 8, 0, 9.0, 2.1, { rx: Math.PI / 2 - 0.1, color: TIMBER });
+  // sails (animated group)
+  const sails = new THREE.Group();
+  const SK = new Kit();
+  SK.cyl(MATS.timber, 0.3, 0.3, 0.5, 8, 0, 0, 0, { rx: Math.PI / 2, color: 0x6a5040 });
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    const c = Math.cos(a), s = Math.sin(a);
+    SK.box(MATS.timber, 0.16, 7.4, 0.14, s * 3.7, c * 3.7, 0, { rz: -a, color: 0x8a7060, ts: 1 });
+    // lattice + cloth
+    const off = 0.55;
+    for (let k = 1; k <= 7; k++) {
+      const r = k * 0.95;
+      SK.box(MATS.timber, 1.3, 0.05, 0.05, s * r + c * off, c * r - s * off, 0.02, { rz: -a, color: 0xa08868, ts: 1 });
+    }
+    SK.box(MATS.fabric, 1.1, 6.2, 0.02, s * 4.1 + c * off, c * 4.1 - s * off, 0.05, { rz: -a, color: 0xf0e8d8 });
+  }
+  sails.add(SK.build());
+  sails.position.set(0, 9.0, 3.05);
+  K[5].box(MATS.fabric, 0.9, 0.5, 0.06, -0.9, 0.25, 3.2, { color: 0xd8c8a0 });
+  K[5].box(MATS.fabric, 0.8, 0.5, 0.6, 1.2, 0.25, 3.0, { color: 0xd8c8a0, ry: 0.4 });
+  props(K[6], 6, 6, rng);
+  return { K, sails };
+}
+
+function keep(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  K[1].box(MATS.stone, w + 0.6, 3.0, d + 0.6, 0, 0.0, 0, { color: 0xb8b0a0, ts: 2.5 });
+  const T = 9.5, TH = 16;
+  for (let i = 0; i <= 5; i++) for (const s of [-1, 1]) {
+    K[2].cyl(MATS.timber, 0.07, 0.08, TH, 5, -T / 2 - 0.8 + (i / 5) * (T + 1.6), TH / 2, s * (T / 2 + 0.8), { color: 0xc8b090 });
+    K[2].cyl(MATS.timber, 0.07, 0.08, TH, 5, s * (T / 2 + 0.8), TH / 2, -T / 2 - 0.8 + (i / 5) * (T + 1.6), { color: 0xc8b090 });
+  }
+  K[3].box(MATS.stone, T, TH, T, 0, 1.5 + TH / 2, 0, { color: 0xd8d0c0, ts: 3 });
+  // corner turrets
+  const tops = [];
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    K[3].cyl(MATS.stone, 1.3, 1.5, TH + 3, 12, x * T / 2, 1.5 + (TH + 3) / 2, z * T / 2, { color: 0xd0c8b8, ts: 2.5 });
+    tops.push([x * T / 2, 1.5 + TH + 3, z * T / 2]);
+  }
+  // windows / arrow slits
+  for (let f = 0; f < 3; f++) for (const s of [-1, 1]) {
+    K[3].box(f === 2 ? MATS.window : MATS.windowDim, 0.3, 1.0, 0.12, s * 2, 5 + f * 4, T / 2 + 0.03);
+    K[3].box(MATS.windowDim, 0.12, 1.0, 0.3, s * (T / 2 + 0.03), 5 + f * 4, s * 1.5);
+    K[3].box(MATS.windowDim, 0.3, 1.0, 0.12, s * 2, 5 + f * 4, -T / 2 - 0.03);
+  }
+  // gate + stairs
+  K[3].box(MATS.planks, 1.6, 2.6, 0.2, 0, 3.0, T / 2 + 0.05, { color: 0x5a3a24, ts: 1 });
+  for (let i = 0; i < 5; i++) K[3].box(MATS.stone, 2.4, 0.3, 0.5, 0, 0.15 + i * 0.3, T / 2 + 2.6 - i * 0.5, { color: 0xc0b8a8, ts: 1 });
+  // crenellations
+  for (let i = 0; i < 8; i++) for (const s of [-1, 1]) {
+    const p = -T / 2 + 0.6 + i * ((T - 1.2) / 7);
+    K[4].box(MATS.stone, 0.6, 0.8, 0.5, p, 1.5 + TH + 0.4, s * (T / 2 - 0.2), { color: 0xd0c8b8, ts: 1 });
+    K[4].box(MATS.stone, 0.5, 0.8, 0.6, s * (T / 2 - 0.2), 1.5 + TH + 0.4, p, { color: 0xd0c8b8, ts: 1 });
+  }
+  for (const [x, y, z] of tops) K[4].cone(MATS.shingle, 1.75, 3.2, 12, x, y + 1.6, z, { color: 0x7a8090 });
+  K[4].box(MATS.stone, T - 0.4, 0.3, T - 0.4, 0, 1.5 + TH, 0, { color: 0xb0a898, ts: 2 });
+  // flag pole
+  K[5].cyl(MATS.timber, 0.06, 0.08, 5, 6, 0, 1.5 + TH + 2.5, 0, { color: 0x6a5040 });
+  const flag = new THREE.Group();
+  const FK = new Kit();
+  FK.box(MATS.fabric, 2.2, 1.3, 0.03, 1.1, 0, 0, { color: 0x2050a0 });
+  FK.box(MATS.fabric, 2.2, 0.28, 0.035, 1.1, 0, 0, { color: 0xe0b020 });
+  FK.box(MATS.fabric, 0.28, 1.3, 0.035, 0.75, 0, 0, { color: 0xe0b020 });
+  flag.add(FK.build());
+  flag.position.set(0.06, 1.5 + TH + 4.3, 0);
+  props(K[6], w, d, rng);
+  return { K, flag, lights: [[1.3, 4.0, T / 2 + 0.5], [-1.3, 4.0, T / 2 + 0.5]], smoke: [[T / 2 - 0.5, 1.5 + TH + 0.5, -T / 2 + 0.5]] };
+}
+
+function bridge(b) {
+  const K = kits();
+  const L = b.d, W = 3.0;
+  const deck = b.deck - b.y; // relative (0)
+  for (let s = -L / 2 + 1; s <= L / 2 - 1; s += 3) for (const x of [-W / 2 + 0.2, W / 2 - 0.2]) K[1].cyl(MATS.timber, 0.15, 0.17, 3.6, 6, x, deck - 1.9, s, { color: 0x5a4030 });
+  for (const x of [-W / 2 + 0.2, 0, W / 2 - 0.2]) K[2].box(MATS.timber, 0.25, 0.3, L + 0.6, x, deck - 0.2, 0, { color: TIMBER, ts: 1.5 });
+  K[3].box(MATS.planks, W, 0.12, L + 1.0, 0, deck, 0, { color: 0xc0a888, ts: 1.2, rotUV: true });
+  for (const x of [-W / 2, W / 2]) {
+    for (let s = -L / 2; s <= L / 2; s += 1.5) K[4].box(MATS.timber, 0.12, 1.0, 0.12, x, deck + 0.5, s, { color: TIMBER, ts: 1 });
+    K[4].box(MATS.timber, 0.12, 0.12, L + 0.2, x, deck + 1.0, 0, { color: TIMBER, ts: 1.5 });
+  }
+  return { K, lights: [] };
+}
+
+const MODELS = { house, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge };
+
+export function buildModel(b, sim) {
+  const rng = mulberry32(Math.floor(b.variant * 1e9) + b.id);
+  const f = MODELS[b.model];
+  if (!f) return null;
+  const out = f(b, rng, sim);
+  out.groups = out.K.map((k, i) => k.build(`stage${i}`));
+  delete out.K;
+  return out;
+}

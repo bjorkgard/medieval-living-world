@@ -1,0 +1,100 @@
+// Browser smoke test (no extra deps): starts the Vite dev server, drives headless Chrome over CDP,
+// sets 5x speed, collects console errors and window.__world, optionally saves screenshots.
+// Usage: node scripts/smoke.mjs [--minutes 5] [--shots dir] [--chrome path] [--gpu]
+import { spawn } from 'node:child_process';
+import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
+const MIN = +arg('--minutes', 5);
+const SHOTS = arg('--shots', '');
+const CHROME = arg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+const PORT = 5199, DBG = 9339;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// detached = own process group, so cleanup can kill npx and the vite child together
+const vite = spawn('npx', ['vite', '--port', String(PORT), '--strictPort', '--bypass-lock'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+let viteOut = '';
+vite.stdout.on('data', (d) => { viteOut += d; });
+vite.stderr.on('data', (d) => { viteOut += d; });
+const profile = mkdtempSync(join(tmpdir(), 'lw-chrome-'));
+const chromeArgs = [`--remote-debugging-port=${DBG}`, '--headless=new', `--user-data-dir=${profile}`, '--window-size=1600,900', '--no-first-run', '--ignore-gpu-blocklist', '--enable-webgl'];
+if (!process.argv.includes('--gpu')) chromeArgs.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+const chrome = spawn(CHROME, [...chromeArgs, 'about:blank'], { stdio: 'ignore' });
+
+function cleanup() { try { chrome.kill('SIGKILL'); } catch {} try { process.kill(-vite.pid, 'SIGKILL'); } catch {} }
+process.on('exit', cleanup);
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(130));
+
+async function main() {
+  for (let i = 0; i < 60 && !viteOut.includes('Local'); i++) await sleep(250);
+  let targets;
+  for (let i = 0; i < 40; i++) {
+    try { targets = await (await fetch(`http://127.0.0.1:${DBG}/json`)).json(); break; } catch { await sleep(250); }
+  }
+  const page = targets.find((t) => t.type === 'page');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r) => ws.addEventListener('open', r));
+  let id = 0;
+  const pending = new Map();
+  const errors = [], warnings = [];
+  ws.addEventListener('message', (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
+    if (m.method === 'Runtime.consoleAPICalled') {
+      const text = m.params.args.map((a) => a.value ?? a.description ?? '').join(' ');
+      if (m.params.type === 'error') errors.push(text);
+      if (m.params.type === 'warning') warnings.push(text);
+    }
+    if (m.method === 'Runtime.exceptionThrown') errors.push('EXCEPTION ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('LOG ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
+  });
+  const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+  const evalJS = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }); if (r.result?.exceptionDetails) errors.push('EVAL ' + JSON.stringify(r.result.exceptionDetails).slice(0, 300)); return r.result?.result?.value; };
+  await send('Runtime.enable');
+  await send('Log.enable');
+  await send('Page.enable');
+  await send('Page.navigate', { url: `http://localhost:${PORT}/` });
+  await sleep(6000);
+  console.log('page:', await evalJS('document.title + " | ui=" + !!document.querySelector("#chron") + " | world=" + typeof window.__world'));
+  console.log('renderer:', await evalJS(`(() => { const c = document.createElement('canvas').getContext('webgl2'); const e = c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'n/a'; })()`));
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+  const shot = async (name) => {
+    if (!SHOTS) return;
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, name + '.png'), Buffer.from(r.result.data, 'base64'));
+  };
+  await shot('00-start');
+  await evalJS(`document.querySelector('button[data-speed="5"]').click()`);
+  const t0 = Date.now();
+  let fpsSamples = [];
+  let k = 0;
+  const seasons = new Set();
+  while (Date.now() - t0 < MIN * 60000) {
+    await sleep(15000);
+    const w = await evalJS('JSON.stringify(window.__world)');
+    const fps = await evalJS(`new Promise(r => { let n = 0; const s = performance.now(); const f = () => { n++; if (performance.now() - s < 1000) requestAnimationFrame(f); else r(n); }; requestAnimationFrame(f); })`);
+    fpsSamples.push(fps);
+    const o = JSON.parse(w || '{}');
+    if (o.season) seasons.add(o.season);
+    const built = (o.buildings || []).filter((b) => b.stage === 'complete' && !b.initial).length;
+    console.log(`${((Date.now() - t0) / 1000) | 0}s year=${o.year} season=${o.season} pop=${o.population} built=${built} felled=${o.felledTrees} roadCells=${o.roadCells} fps~${fps} errors=${errors.length}`);
+    if (++k % 4 === 0) await shot(`t${String(k).padStart(2, '0')}`);
+  }
+  await shot('zz-end');
+  const final = JSON.parse(await evalJS('JSON.stringify(window.__world)'));
+  console.log('FINAL', JSON.stringify({ ...final, buildings: final.buildings.map((b) => b.type + ':' + b.stage) }));
+  console.log('console errors:', errors.length);
+  for (const e of errors.slice(0, 20)) console.log('  ERR', e.slice(0, 400));
+  console.log('console warnings:', warnings.length);
+  for (const e of [...new Set(warnings)].slice(0, 10)) console.log('  WARN', e.slice(0, 300));
+  // brief 01 section 5 growth targets; only meaningful for a full-length run
+  const builtN = final.buildings.filter((b) => b.stage === 'complete' && !b.initial).length;
+  const goals = [['buildings>=4', builtN >= 4], ['population>=6', final.population >= 6], ['felled>0', final.felledTrees > 0], ['roadCells>0', final.roadCells > 0], ['season change', seasons.size >= 2]];
+  const missed = MIN >= 5 ? goals.filter(([, ok]) => !ok).map(([n]) => n) : [];
+  console.log(MIN >= 5 ? `growth targets: ${missed.length ? 'MISSED ' + missed.join(', ') : 'all met'}` : 'growth targets: SKIPPED (run < 5 min)');
+  cleanup();
+  process.exit(errors.length || missed.length ? 1 : 0);
+}
+main().catch((e) => { console.error(e); cleanup(); process.exit(2); });
