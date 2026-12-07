@@ -5,7 +5,7 @@ import { N, CELL, HALF, WATER_DEEP, WATER_RIVER } from '../world/terrain.js';
 import { Roads, ROAD_WEAR } from './roads.js';
 import { Pathfinder } from './pathfind.js';
 import {
-  DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F,
+  DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F, PRODUCER,
 } from './defs.js';
 import { updateVillager, abortTask } from './villagers.js';
 import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
@@ -16,6 +16,7 @@ const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
 // builder-seconds multiplier so work can be watched: house work 4 * mean STAGE_WORK 1.12 * 20 / 3 builders = ~30 s per stage
 const BUILD_PACE = 20;
 const MAX_POP = 90;
+const PEN_CAP = 8; // sheep per pen from breeding
 
 export function createSimulation(seed) {
   return new Sim(seed);
@@ -34,7 +35,8 @@ export class Sim {
     this.bridgeH = new Float32Array(NN).fill(NaN);
     this.extraCost = new Float32Array(NN);
     this.pf = new Pathfinder((k) => this.costAt(k));
-    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4 };
+    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0 };
+    this.sales = 0; // food moved from shop counters into the store by villagers' errands
     this.buildings = [];
     this.villagers = [];
     this.fields = [];
@@ -210,13 +212,15 @@ export class Sim {
   // Where a resource is picked up / delivered.
   sinkOf(res) {
     if (res === 'logs' || res === 'planks') return this.complete('sawmill') || this.complete('sawpit') || this.stockpile;
-    if (res === 'food') return this.complete('farm') || this.stockpile;
+    if (res === 'food' || res === 'grain') return this.complete('farm') || this.stockpile;
+    if (PRODUCER[res]) return this.complete(PRODUCER[res]) || this.stockpile;
     return this.stockpile;
   }
 
   stageNeeds(b) {
     const def = DEFS[b.type];
-    return b.stage < 4 && def.stages ? def.stages[b.stage] : [];
+    if (b.stage >= 4 || !def.stages) return [];
+    return def.stages[b.stage].filter(([r]) => !PRODUCER[r] || this.complete(PRODUCER[r]));
   }
   workNeeded(b) {
     return DEFS[b.type].work * STAGE_WORK[b.stage] * BUILD_PACE;
@@ -243,6 +247,7 @@ export class Sim {
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
     if (b.model === 'farm') this.makeFieldsLive(b);
     if (b.model === 'pen') spawnSheep(this, b);
+    if (b.type === 'butcher' || b.type === 'bakery') b.stock = 0;
     if (b.type === 'market') for (const k of b.cells) this.roads.cobble[k] = 1;
     if (b.ring) this.applyRing(b);
     if (b.type === 'stonewall') {
@@ -627,12 +632,20 @@ export class Sim {
     add('builder', projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0);
     add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
     add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
+    // one per trade building, ahead of the food quota so a large crew cannot crowd them out
+    add('tanner', this.complete('tannery') ? 1 : 0);
+    add('weaver', this.complete('weaver') ? 1 : 0);
+    add('brewer', this.complete('brewery') ? 1 : 0);
     const foodSlots = [
       ['fisher', docks * 2],
       ['farmer', season === 3 ? 0 : season === 1 ? Math.ceil(fields / 2) : fields],
       ['hunter', P >= 3 ? 1 + (P >= 16) : 0],
       ['shepherd', pens],
     ];
+    if (this.complete('weaver')) foodSlots.unshift(foodSlots.pop()); // the weaver lives on the shepherd's wool
+    // shopkeepers go first so the food quota never squeezes them out; one more each in a big village
+    if (this.complete('bakery')) foodSlots.unshift(['baker', 1 + (P >= 30)]);
+    if (this.complete('butcher')) foodSlots.unshift(['butcher', 1 + (P >= 30)]);
     let foodWant = Math.ceil(P / 2.6) + (foodLow ? 2 : 0);
     for (const [job, slots] of foodSlots) {
       const n = Math.min(slots, foodWant);
@@ -706,7 +719,7 @@ export class Sim {
     });
     this.arrivals();
     // sheep breed in spring
-    if (this.seasonIndex() === 0) for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < 8 && this.rng() < 0.5) spawnSheep(this, pen, 1);
+    if (this.seasonIndex() === 0) for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < PEN_CAP && this.rng() < 0.5) spawnSheep(this, pen, 1);
     if (this.festival > 0) this.festival--;
   }
 
@@ -723,6 +736,8 @@ export class Sim {
       this.res.iron += 3; this.res.tools += 2;
       this.addLog('A travelling merchant trades iron and tools for furs.', true);
     }
+    // one lamb per pen each season keeps the flock up while the butcher takes sheep
+    for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < PEN_CAP) spawnSheep(this, pen, 1);
     if (s === 3) for (const f of this.fields) if (f.state !== 'grass' && f.state !== 'plowed') { f.state = 'grass'; f.growth = 0; f.progress = 0; f.row = 0; }
   }
 

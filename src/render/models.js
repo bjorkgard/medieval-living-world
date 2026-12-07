@@ -710,7 +710,164 @@ function bridge(b) {
   return { K, lights: [] };
 }
 
-const MODELS = { house, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge };
+// ---------------------------------------------------------------- trades
+// Shop front shared by the butcher and the bakery: counter at x = w * 0.22 (sim/villagers.js counterSpots), awning, posts.
+function shopFront(K, w, d, y0, awning) {
+  const cx = w * 0.22, cz = d / 2 + 1.0;
+  K[3].box(MATS.planks, 2.4, 1.0, 0.55, cx, 0.5, cz, { color: 0x8a6448, ts: 1 });
+  K[3].box(MATS.planks, 2.6, 0.08, 0.7, cx, 1.04, cz, { color: 0xc0a080, ts: 1 });
+  for (const s of [-1, 1]) K[2].cyl(MATS.timber, 0.07, 0.08, 2.5, 6, cx + s * 1.35, 1.25, d / 2 + 1.55, { color: TIMBER });
+  K[4].box(MATS.cloth, 3.0, 0.04, 1.7, cx, y0 + 2.15, d / 2 + 0.8, { rx: 0.28, color: awning, ts: 1.2 });
+  return [cx, cz];
+}
+
+function butcher(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, H = 2.5, y0 = 0.45;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, y0);
+  const doorX = -w * 0.25;
+  storey(K[2], K[3], w, d, H, y0, { plaster: 0xf6ece4, door: doorX, shutter: 0x8a3a30 }, rng);
+  door(K[2], K[3], doorX, y0, d / 2 + 0.07);
+  const rise = gableRoof(K[4], MATS.shingle, w, d, y0 + H, { color: 0xd8c8b8 });
+  gables(K[2], K[3], w, d, y0 + H, rise, 0xf6ece4);
+  const [cx, cz] = shopFront(K, w, d, y0, 0xb03a32);
+  // meat on the counter and hams hanging from a rail under the awning
+  for (let i = 0; i < 4; i++) K[5].ball(MATS.plain, 0.13, cx - 0.8 + i * 0.5, 1.15, cz, { sx: 1.5, color: i % 2 ? 0xc04a40 : 0xe8c8b8, detail: 0 });
+  K[5].box(MATS.timber, 2.6, 0.06, 0.06, cx, 2.25, d / 2 + 1.35, { color: 0x6a5040, ts: 1 });
+  for (let i = 0; i < 4; i++) {
+    const x = cx - 0.9 + i * 0.6;
+    K[5].cyl(MATS.iron, 0.01, 0.01, 0.2, 3, x, 2.12, d / 2 + 1.35, { color: 0x303030 });
+    K[5].ball(MATS.plain, 0.15, x, 1.85, d / 2 + 1.35, { sy: 1.7, color: 0xa8443a, detail: 1 });
+  }
+  // chopping block with a cleaver (the butcher works here, sim/villagers.js butcherTask)
+  const bx = -w / 2 - 1.0, bz = d / 2 - 1.0;
+  K[5].cyl(MATS.timber, 0.36, 0.4, 0.75, 9, bx, 0.37, bz, { color: 0x9a7a5a });
+  K[5].box(MATS.iron, 0.04, 0.16, 0.3, bx + 0.1, 0.84, bz, { color: 0x9a9aa0, rz: 0.3 });
+  barrel(K[5], w / 2 + 0.55, 0, -d / 2 + 0.8);
+  crate(K[5], w / 2 + 0.5, 0, -d / 2 + 1.8, 0.55, 0.3);
+  props(K[6], w, d, rng);
+  return { K, lights: [[doorX + 0.75, y0 + 2.1, d / 2 + 0.3]] };
+}
+
+function bakery(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, H = 2.6, y0 = 0.45, tint = 0xf8ecd0;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, y0);
+  const doorX = -w * 0.18;
+  storey(K[2], K[3], w, d, H, y0, { plaster: tint, door: doorX, shutter: 0x5a7a9a, flowers: true }, rng);
+  door(K[2], K[3], doorX, y0, d / 2 + 0.07);
+  const rise = gableRoof(K[4], MATS.thatch, w, d, y0 + H);
+  gables(K[2], K[3], w, d, y0 + H, rise, tint);
+  const [cx, cz] = shopFront(K, w, d, y0, 0xd8b048);
+  for (let i = 0; i < 5; i++) K[5].ball(MATS.plain, 0.12, cx - 0.9 + i * 0.45, 1.16, cz + (i % 2) * 0.12, { sz: 1.6, color: 0xc88a40, detail: 1 });
+  K[5].cyl(MATS.plain, 0.2, 0.2, 0.08, 10, cx + 0.95, 1.12, cz - 0.1, { color: 0xd8a050 });
+  // domed bread oven against the west gable, its chimney smokes while baking (b.active)
+  const ox = -w / 2 - 0.95, oz = -0.4;
+  K[1].box(MATS.stone, 1.6, 0.8, 1.8, ox, 0.4, oz, { color: 0xc8beb0, ts: 1 });
+  K[3].ball(MATS.stone, 0.8, ox, 0.8, oz, { sy: 0.75, color: 0xd0c0a8 });
+  K[3].box(MATS.glow, 0.45, 0.3, 0.06, ox, 1.0, oz + 0.78);
+  const sm = chimney(K[4], ox, oz - 0.5, 0.9, y0 + H + rise * 0.5 + 0.8);
+  const sm2 = chimney(K[4], w / 2 - 1.2, 0.3, y0 + H - 0.6, y0 + H + rise * 0.7 + 0.8);
+  woodpile(K[5], ox, oz - 1.6, 1.4, rng, 0);
+  K[5].box(MATS.planks, 1.6, 0.06, 0.25, ox - 0.1, 1.25, oz + 1.0, { color: 0xb09070, ts: 1, rx: -0.6 }); // bread peel
+  for (let i = 0; i < 3; i++) K[5].ball(MATS.fabric, 0.22, w / 2 + 0.5, 0.22, -d / 2 + 0.6 + i * 0.5, { sy: 1.2, color: 0xd8c8a0, detail: 1 }); // flour sacks
+  props(K[6], w, d, rng);
+  return { K, smoke: [sm, sm2], lights: [[doorX + 0.75, y0 + 2.1, d / 2 + 0.3]] };
+}
+
+function tannery(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, H = 2.6;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.3);
+  // open shed: posts, plank back wall, hides drying on racks inside
+  for (let i = 0; i <= 3; i++) for (const s of [-1, 1]) K[2].box(MATS.timber, 0.24, H, 0.24, -w / 2 + (i / 3) * w, 0.3 + H / 2, s * d / 2, { color: TIMBER, ts: 1 });
+  for (const s of [-1, 1]) K[2].box(MATS.timber, w + 0.3, 0.22, 0.22, 0, 0.3 + H, s * d / 2, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.planks, w, H, 0.12, 0, 0.3 + H / 2, -d / 2, { color: 0x7a5a40, ts: 2 });
+  K[3].box(MATS.planks, 0.12, H, d, -w / 2, 0.3 + H / 2, 0, { color: 0x7a5a40, ts: 2 });
+  for (let i = 0; i < 3; i++) {
+    const x = -w / 2 + 1.6 + i * 1.9;
+    for (const s of [-1, 1]) K[3].box(MATS.timber, 0.1, 2.0, 0.1, x + s * 0.7, 0.3 + 1.0, -0.6, { color: 0x9a7a5a, ts: 1 });
+    K[3].box(MATS.timber, 1.6, 0.1, 0.1, x, 0.3 + 2.0, -0.6, { color: 0x9a7a5a, ts: 1 });
+    K[3].box(MATS.fabric, 1.2, 1.4, 0.04, x, 0.3 + 1.25, -0.6, { color: [0x8a5a36, 0x7a4a2a, 0x9a6a44][i] });
+  }
+  const rise = gableRoof(K[4], MATS.shingle, w, d, 0.3 + H, { pitch: 0.55 });
+  gables(K[2], K[4], w, d, 0.3 + H, rise, 0x7a5a40, MATS.planks);
+  // soaking vats in the yard (the tanner kneels at the middle one, sim/villagers.js tannerTask)
+  for (const [z, c] of [[-1.3, 0x5a4a2a], [0, 0x6a5a3a], [1.3, 0x4a4030]]) {
+    K[5].cyl(MATS.planks, 0.55, 0.5, 0.7, 12, w / 2 + 1.2, 0.35, z, { color: 0x8a6448, ts: 1, open: true });
+    K[5].cyl(MATS.iron, 0.56, 0.56, 0.05, 12, w / 2 + 1.2, 0.55, z, { color: 0x404040 });
+    K[5].cyl(MATS.plain, 0.5, 0.5, 0.04, 12, w / 2 + 1.2, 0.6, z, { color: c });
+  }
+  // a hide stretched on a frame in the front yard
+  const fx = -w * 0.15, fz = d / 2 + 1.1;
+  for (const s of [-1, 1]) K[5].box(MATS.timber, 0.1, 1.9, 0.1, fx + s * 0.8, 0.95, fz, { color: 0x9a7a5a, ts: 1 });
+  for (const y of [0.35, 1.75]) K[5].box(MATS.timber, 1.8, 0.08, 0.08, fx, y, fz, { color: 0x9a7a5a, ts: 1 });
+  K[5].box(MATS.fabric, 1.3, 1.2, 0.04, fx, 1.05, fz, { color: 0x9a6a44 });
+  barrel(K[5], -w / 2 - 0.6, 0, d / 2 - 0.5);
+  crate(K[5], -w / 2 - 0.6, 0, d / 2 - 1.4, 0.55, 0.2);
+  props(K[6], w, d, rng);
+  return { K, smoke: [] };
+}
+
+function weaver(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, H = 2.4, y0 = 0.4, tint = 0xf0e6d8;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, y0);
+  const doorX = w * 0.25;
+  storey(K[2], K[3], w, d, H, y0, { plaster: tint, door: doorX, shutter: 0x7a5a8a, flowers: true }, rng);
+  door(K[2], K[3], doorX, y0, d / 2 + 0.07);
+  const rise = gableRoof(K[4], MATS.thatch, w, d, y0 + H);
+  gables(K[2], K[3], w, d, y0 + H, rise, tint);
+  const sm = chimney(K[4], -w / 2 + 1.0, -0.4, y0 + H - 0.6, y0 + H + rise * 0.7 + 0.8);
+  // loom on a covered porch (the weaver sits at it, sim/villagers.js weaverTask)
+  const lx = -w * 0.2, lz = d / 2 + 0.8;
+  for (const [x, z, h] of [[lx - 1.3, d / 2 + 1.9, 2.3], [lx + 1.3, d / 2 + 1.9, 2.3]]) K[2].cyl(MATS.timber, 0.07, 0.08, h, 6, x, h / 2, z, { color: TIMBER });
+  K[4].box(MATS.shingle, 3.0, 0.1, 2.2, lx, y0 + 2.0, d / 2 + 1.0, { rx: 0.22, ts: 1.6 });
+  for (const s of [-1, 1]) K[3].box(MATS.timber, 0.1, 1.6, 0.1, lx + s * 0.7, 0.8, lz, { color: 0x8a6a4a, ts: 1 });
+  K[3].box(MATS.timber, 1.6, 0.1, 0.12, lx, 1.6, lz, { color: 0x8a6a4a, ts: 1 });
+  K[3].box(MATS.timber, 1.5, 0.08, 0.5, lx, 0.75, lz + 0.1, { color: 0x8a6a4a, ts: 1 });
+  K[3].box(MATS.cloth, 1.3, 0.8, 0.02, lx, 1.15, lz, { color: 0xe8dcc0, ts: 1 });
+  K[3].box(MATS.cloth, 1.3, 0.25, 0.03, lx, 0.85, lz + 0.02, { color: 0x4a6a9a, ts: 1 });
+  K[5].box(MATS.planks, 0.9, 0.08, 0.3, lx, 0.45, lz + 0.75, { color: 0xa08060, ts: 1 });
+  // bolts of dyed cloth and a wool basket
+  for (let i = 0; i < 3; i++) K[5].cyl(MATS.plain, 0.14, 0.14, 0.9, 8, w / 2 + 0.45, 0.15 + i * 0.27, -0.6, { rx: Math.PI / 2, color: [0x4a6a9a, 0xa83a32, 0x6a8a4a][i] });
+  K[5].cyl(MATS.planks, 0.35, 0.28, 0.35, 10, w / 2 + 0.5, 0.18, 0.6, { color: 0xb09060, ts: 1 });
+  K[5].ball(MATS.plain, 0.3, w / 2 + 0.5, 0.38, 0.6, { sy: 0.6, color: 0xf0ece0, detail: 1 });
+  props(K[6], w, d, rng);
+  return { K, smoke: [sm], lights: [[doorX - 0.75, y0 + 2.0, d / 2 + 0.3]] };
+}
+
+function brewery(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, H = 2.8, y0 = 0.5;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, y0);
+  // stone ground floor, half-timbered loft
+  K[3].box(MATS.stone, w, 1.4, d, 0, y0 + 0.7, 0, { color: 0xd0c8b8, ts: 2 });
+  storey(K[2], K[3], w, d, H - 1.4, y0 + 1.4, { plaster: 0xf0e4cc, shutter: 0x6a4a30 }, rng);
+  door(K[2], K[3], -w * 0.2, y0, d / 2 + 0.07, 2.1, 1.4, 0x6a4428);
+  const rise = gableRoof(K[4], MATS.shingle, w, d, y0 + H, { pitch: 0.8, color: 0xd0c0b0 });
+  gables(K[2], K[3], w, d, y0 + H, rise, 0xf0e4cc);
+  // brew kettle over a fire on the east side (the brewer stirs it, sim/villagers.js brewerTask)
+  const kx = w / 2 + 1.1;
+  K[1].box(MATS.stone, 1.4, 0.5, 1.4, kx, 0.25, 0, { color: 0xb8b0a0, ts: 1 });
+  K[3].box(MATS.glow, 0.6, 0.12, 0.06, kx, 0.3, 0.71);
+  K[3].cyl(MATS.iron, 0.6, 0.5, 0.8, 12, kx, 0.9, 0, { color: 0xb06a3a });
+  const sm = chimney(K[4], w / 2 - 0.6, 0, y0 + 1.0, y0 + H + rise * 0.6 + 1.0);
+  // big barrels along the west wall and a stacked rack of casks
+  for (let i = 0; i < 3; i++) barrel(K[5], -w / 2 - 0.9, 0, -d / 2 + 1.0 + i * 1.6, 1.9);
+  for (let i = 0; i < 3; i++) K[5].cyl(MATS.planks, 0.3, 0.3, 0.7, 10, -w * 0.05 + i * 0.65, 0.3, d / 2 + 0.75, { rx: Math.PI / 2, color: 0xa07850, ts: 1 });
+  K[5].cyl(MATS.planks, 0.3, 0.3, 0.7, 10, -w * 0.05 + 0.32, 0.82, d / 2 + 0.75, { rx: Math.PI / 2, color: 0xa07850, ts: 1 });
+  for (let i = 0; i < 3; i++) K[5].ball(MATS.fabric, 0.22, w / 2 + 0.5, 0.22, -d / 2 + 0.6 + i * 0.5, { sy: 1.2, color: 0xd8c8a0, detail: 1 }); // malt sacks
+  props(K[6], w, d, rng);
+  return { K, smoke: [sm], lights: [[-w * 0.2 + 0.95, y0 + 2.2, d / 2 + 0.3]] };
+}
+
+const MODELS = { house, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery };
 
 export function buildModel(b, sim) {
   const rng = mulberry32(Math.floor(b.variant * 1e9) + b.id);

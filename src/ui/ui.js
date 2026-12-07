@@ -4,6 +4,8 @@ import { SEASONS, YEAR } from '../sim/defs.js';
 const RES = [
   ['logs', 'Logs', '#a07a52'], ['planks', 'Planks', '#d8b890'], ['stone', 'Stone', '#9a958c'],
   ['food', 'Food', '#c8a050'], ['iron', 'Iron', '#6a6a78'], ['tools', 'Tools', '#7a9ab8'],
+  ['meat', 'Meat', '#a8443a'], ['grain', 'Grain', '#d8c070'], ['hides', 'Hides', '#8a5a36'], ['leather', 'Leather', '#6a4428'],
+  ['wool', 'Wool', '#ece6d8'], ['cloth', 'Cloth', '#4a6a9a'], ['ale', 'Ale', '#b8862a'],
 ];
 const WEATHER = { clear: 'clear', cloudy: 'overcast', rain: 'rain', snow: 'snowfall' };
 const NAME_A = ['Oak', 'Ash', 'Birch', 'Elm', 'Thorn', 'Stone', 'Wolf', 'Hawk', 'Fox', 'Mill', 'Brook', 'Ald', 'Bram', 'Cold', 'Hart', 'Wynd', 'West', 'North'];

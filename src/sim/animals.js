@@ -30,8 +30,9 @@ function walkable(sim, x, z) {
 export function spawnSheep(sim, pen, n = 5) {
   pen.sheep = (pen.sheep || 0) + n;
   for (let i = 0; i < n; i++) {
+    // ids from nextId, not the array length: the butcher removes sheep, so lengths repeat
     const [x, z] = sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.7, (sim.rng() - 0.5) * pen.d * 0.7);
-    sim.sheep.push({ id: sim.sheep.length, pen: pen.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, lamb: n === 1 });
+    sim.sheep.push({ id: sim.nextId++, pen: pen.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, lamb: n === 1 });
   }
 }
 

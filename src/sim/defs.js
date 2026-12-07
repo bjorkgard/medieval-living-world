@@ -32,17 +32,26 @@ export const DEFS = {
   chapel: { label: 'Chapel', w: 8, d: 5.5, stages: [S(2), S(0, 3), S(0, 3), S(0, 2)], work: 4, site: 'center', minPop: 9, prio: 6, max: 1 },
   sawmill: { label: 'Sawmill', w: 10, d: 7, stages: [S(2), S(0, 3), S(0, 3), S(0, 2, 0, 1)], work: 4, site: 'forest', minPop: 11, prio: 7, max: 1 },
   mill: { label: 'Windmill', w: 6, d: 6, stages: [S(3), S(0, 3), S(2, 1), S(0, 2, 0, 1)], work: 4.5, site: 'high', minPop: 13, prio: 6, max: 1, needs: 'farm' },
+  butcher: { label: "Butcher's shop", w: 7, d: 5.5, stages: [S(2), S(0, 2), S(0, 2), S(0, 2)], work: 3.5, site: 'road', minPop: 8, prio: 7, max: 1 },
+  tannery: { label: 'Tannery', w: 8, d: 6, stages: [[], S(0, 2, 1), S(0, 2), S(0, 2)], work: 3.5, site: 'any', minPop: 10, prio: 5, max: 1, needs: 'butcher' },
+  bakery: { label: 'Bakery', w: 8, d: 6, stages: [S(3), S(0, 2), S(2, 1), S(0, 2)], work: 4, site: 'road', minPop: 12, prio: 7, max: 1, needs: 'farm' },
+  weaver: { label: "Weaver's cottage", w: 7, d: 5.5, stages: [S(2), S(0, 2), S(0, 2), S(0, 2)], work: 3.5, site: 'any', minPop: 14, prio: 5, max: 1, needs: 'pen' },
+  brewery: { label: 'Brewery', w: 9, d: 6.5, stages: [S(3), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'any', minPop: 16, prio: 5, max: 1, needs: 'bakery' },
   tavern: { label: 'Tavern', w: 11, d: 8, cap: 2, stages: [S(3), S(0, 4), S(0, 4), S(0, 3)], work: 5, site: 'road', minPop: 15, prio: 6, max: 1 },
   farm2: { label: 'Farm and barn', model: 'farm', w: 10, d: 7, stages: [S(2), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'open', minPop: 17, prio: 6, max: 1 },
   market: { label: 'Market', w: 16, d: 16, stages: [S(4), S(0, 2), S(0, 2), S(0, 2)], work: 4, site: 'center', minPop: 19, prio: 6, max: 1, walk: true },
   pen2: { label: 'Sheep pen', model: 'pen', w: 12, d: 9, stages: [[], S(0, 0, 2), S(0, 0, 2), []], work: 2, site: 'open', minPop: 21, prio: 4, max: 1, walk: true },
   palisade: { label: 'Palisade', ring: true, stages: [[], S(0, 0, 6), S(0, 0, 6), S(0, 0, 4)], work: 6, minPop: 24, prio: 5, max: 1 },
-  church: { label: 'Stone church', w: 18, d: 9, stages: [S(6), S(4, 3), S(8), S(0, 5, 0, 2)], work: 7, site: 'center', minPop: 28, prio: 6, max: 1, needs: 'chapel' },
+  church: { label: 'Stone church', w: 18, d: 9, stages: [S(6), S(4, 3), S(8), [...S(0, 5, 0, 2), ['cloth', 3]]], work: 7, site: 'center', minPop: 28, prio: 6, max: 1, needs: 'chapel' },
   dock2: { label: 'Fishing hut', model: 'dock', w: 5, d: 4, stages: [[], S(0, 2), S(0, 1), S(0, 1)], work: 2.5, site: 'shore', minPop: 24, prio: 4, max: 1 },
-  keep: { label: 'Keep', w: 12, d: 12, stages: [S(8), S(6, 3), S(10), S(0, 3, 0, 2)], work: 8, site: 'high', minPop: 36, prio: 5, max: 1 },
+  keep: { label: 'Keep', w: 12, d: 12, stages: [S(8), S(6, 3), [...S(10), ['leather', 2]], S(0, 3, 0, 2)], work: 8, site: 'high', minPop: 36, prio: 5, max: 1 },
   stonewall: { label: 'Stone wall', ring: true, stages: [S(8), S(8), S(10), S(6)], work: 8, minPop: 44, prio: 4, max: 1, needs: 'palisade' },
   bridge: { label: 'Bridge', stages: [[], S(0, 2), S(0, 2), S(0, 1)], work: 3 },
 };
+
+// Trade materials: a stage asks for them only once the building that makes them is complete.
+export const PRODUCER = { leather: 'tannery', cloth: 'weaver' };
+export const SHOP_CAP = 40; // food a shop counter holds
 
 export const HOME_TYPES = new Set(['tent', 'house', 'tavern']);
 export const MILESTONES = Object.entries(DEFS).filter(([, d]) => d.minPop).map(([type, d]) => ({ type, ...d }));
@@ -53,4 +62,5 @@ export const NAMES_F = ['Alice', 'Agnes', 'Matilda', 'Emma', 'Joan', 'Isabel', '
 export const JOB_LABEL = {
   builder: 'builder', woodcutter: 'woodcutter', sawyer: 'sawyer', quarrier: 'quarrier', fisher: 'fisher',
   hunter: 'hunter', farmer: 'farmer', shepherd: 'shepherd', smith: 'smith', settler: 'settler',
+  butcher: 'butcher', baker: 'baker', tanner: 'tanner', brewer: 'brewer', weaver: 'weaver',
 };
