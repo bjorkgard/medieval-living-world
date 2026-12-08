@@ -479,8 +479,18 @@ function idleTask(sim, v) {
 }
 
 // A side work spot can be walled in by a building staked later; the trade then works at its door instead.
+// A failed search floods the whole map, so each spot's reachability is checked once a day per building.
+// shortcut: judged from whoever asked first; fine while the village is one connected area
+function reachable(sim, v, b, x, z) {
+  const day = sim.dayIndex();
+  if (b.spotDay !== day) { b.spotDay = day; b.spotOk = new Map(); }
+  const k = `${x.toFixed(1)},${z.toFixed(1)}`;
+  if (!b.spotOk.has(k)) b.spotOk.set(k, !!sim.findPath(v.x, v.z, x, z));
+  return b.spotOk.get(k);
+}
+
 function workSpot(sim, v, b, x, z) {
-  return sim.findPath(v.x, v.z, x, z) ? [x, z] : sim.doorOf(b);
+  return reachable(sim, v, b, x, z) ? [x, z] : sim.doorOf(b);
 }
 
 // No trade good passes TRADE_CAP. Meat or grain above it goes straight into the food store, so neither piles up
@@ -557,8 +567,11 @@ function sawyerTask(sim, v, forBuilder = false) {
   if (!b) return null;
   if (!forBuilder && sim.res.planks >= 60) return null;
   if (sim.res.logs < 1) return forBuilder ? woodcutterTask(sim, v, true) : woodcutterTask(sim, v);
+  // a saw boxed in by later buildings is left idle until a path opens (rechecked daily)
+  const spot = [sawPoint(sim, b), sim.doorOf(b)].find(([x, z]) => reachable(sim, v, b, x, z));
+  if (!spot) return null;
   sim.res.logs -= 1;
-  const [px, pz] = sawPoint(sim, b);
+  const [px, pz] = spot;
   let done = false;
   return task([
     go(px, pz),
