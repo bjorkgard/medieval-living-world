@@ -266,11 +266,12 @@ function butcherTask(sim, v) {
   const b = sim.complete('butcher');
   if (!b) return null;
   const full = b.stock >= SHOP_CAP;
-  if (!full && sim.res.meat >= 1) {
+  const spot = !full && sim.res.meat >= 1 && workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 0.1));
+  if (spot) {
     const n = Math.min(BATCH, Math.floor(sim.res.meat), Math.ceil((SHOP_CAP - b.stock) / 1.5));
     sim.res.meat -= n;
     const block = sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 1.0);
-    const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 0.1));
+    const [sx, sz] = spot;
     const [kx, kz] = counterSpots(sim, b);
     let done = false;
     return task([
@@ -308,12 +309,14 @@ function bakerTask(sim, v) {
   const b = sim.complete('bakery');
   if (!b) return null;
   if (b.stock >= SHOP_CAP || sim.res.grain < 1) return counterTask(sim, v, b);
+  const spot = workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 0.95, 1.0));
+  if (!spot) return null;
   const n = Math.min(BATCH, Math.floor(sim.res.grain), Math.ceil((SHOP_CAP - b.stock) / 1.5));
   sim.res.grain -= n;
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const mill = sim.complete('mill');
   const oven = sim.toWorld(b, -b.w / 2 - 0.95, -0.4);
-  const [ox, oz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 0.95, 1.0));
+  const [ox, oz] = spot;
   const [kx, kz] = counterSpots(sim, b);
   let done = false;
   return task([
@@ -332,10 +335,12 @@ function bakerTask(sim, v) {
 function tannerTask(sim, v) {
   const b = sim.complete('tannery');
   if (!b || sim.res.hides < 1 || sim.res.leather >= TRADE_CAP) return null;
+  const spot = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.2, 1.3));
+  if (!spot) return null;
   sim.res.hides -= 1;
   const [hx, hz] = sim.doorOf(sim.complete('butcher') || sim.stockpile);
   const vat = sim.toWorld(b, b.w / 2 + 1.2, 0);
-  const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.2, 1.3));
+  const [sx, sz] = spot;
   let done = false;
   return task([
     go(hx, hz),
@@ -350,10 +355,12 @@ function tannerTask(sim, v) {
 function weaverTask(sim, v) {
   const b = sim.complete('weaver');
   if (!b || sim.res.wool < 2 || sim.res.cloth >= TRADE_CAP) return null;
+  const spot = workSpot(sim, v, b, ...sim.toWorld(b, -b.w * 0.2, b.d / 2 + 1.6));
+  if (!spot) return null;
   sim.res.wool -= 2;
   const [px, pz] = sim.doorOf(sim.complete('pen') || sim.stockpile);
   const loom = sim.toWorld(b, -b.w * 0.2, b.d / 2 + 0.8);
-  const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w * 0.2, b.d / 2 + 1.6));
+  const [sx, sz] = spot;
   let done = false;
   return task([
     go(px, pz),
@@ -368,10 +375,12 @@ function weaverTask(sim, v) {
 function brewerTask(sim, v) {
   const b = sim.complete('brewery');
   if (!b || sim.res.grain < 1 || sim.res.ale >= TRADE_CAP) return null;
+  const spot = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.1, 1.3));
+  if (!spot) return null;
   sim.res.grain -= 1;
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const kettle = sim.toWorld(b, b.w / 2 + 1.1, 0);
-  const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.1, 1.3));
+  const [sx, sz] = spot;
   const tav = sim.complete('tavern');
   let done = false;
   return task([
@@ -479,8 +488,19 @@ function idleTask(sim, v) {
 }
 
 // A side work spot can be walled in by a building staked later; the trade then works at its door instead.
+// A failed search floods the whole map, so each spot's reachability is checked once a day per building.
+// shortcut: judged from whoever asked first; fine while the village is one connected area
+function reachable(sim, v, b, x, z) {
+  const day = sim.dayIndex();
+  if (b.spotDay !== day) { b.spotDay = day; b.spotOk = new Map(); }
+  const k = `${x.toFixed(1)},${z.toFixed(1)}`;
+  if (!b.spotOk.has(k)) b.spotOk.set(k, !!sim.findPath(v.x, v.z, x, z));
+  return b.spotOk.get(k);
+}
+
+// null when the door is walled in too: callers skip the job before taking stock, so nobody retries a dead walk
 function workSpot(sim, v, b, x, z) {
-  return sim.findPath(v.x, v.z, x, z) ? [x, z] : sim.doorOf(b);
+  return [[x, z], sim.doorOf(b)].find(([px, pz]) => reachable(sim, v, b, px, pz)) || null;
 }
 
 // No trade good passes TRADE_CAP. Meat or grain above it goes straight into the food store, so neither piles up
@@ -557,8 +577,11 @@ function sawyerTask(sim, v, forBuilder = false) {
   if (!b) return null;
   if (!forBuilder && sim.res.planks >= 60) return null;
   if (sim.res.logs < 1) return forBuilder ? woodcutterTask(sim, v, true) : woodcutterTask(sim, v);
+  // a saw boxed in by later buildings is left idle until a path opens (rechecked daily)
+  const spot = workSpot(sim, v, b, ...sawPoint(sim, b));
+  if (!spot) return null;
   sim.res.logs -= 1;
-  const [px, pz] = sawPoint(sim, b);
+  const [px, pz] = spot;
   let done = false;
   return task([
     go(px, pz),

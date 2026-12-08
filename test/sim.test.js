@@ -611,3 +611,54 @@ test('family: teens never camp in winter, and a hike is home before winter start
   assert.ok(starts.length > 20, `hikes planned outside winter: ${starts.length}`);
   for (const h of starts) assert.ok(!winter(h.t) && !winter(h.until), `hike at day ${h.t / DAY | 0} runs into winter`);
 });
+
+test('a sawyer at a boxed-in sawmill gives up for the day instead of re-searching the map every task', () => {
+  const sim = village(4);
+  const p = sim.findPlot('sawmill');
+  const b = sim.addBuilding('sawmill', p.x, p.z, p.rot, 5);
+  const [sx, sz] = sim.toWorld(b, b.w * 0.15, b.d / 2 + 0.6);
+  const [dx, dz] = sim.doorOf(b);
+  // wall the front of the sawmill (saw spot and door) into a closed pocket
+  const mx = (sx + dx) / 2, mz = (sz + dz) / 2;
+  for (let k = 0; k < sim.occ.length; k++) {
+    const [x, z] = sim.terrain.cellCenter(k);
+    const d = Math.max(Math.abs(x - mx), Math.abs(z - mz));
+    if (d > 6 && d < 10 && sim.occ[k] === 0) sim.occ[k] = 99999;
+  }
+  assert.equal(sim.findPath(sim.site.x, sim.site.z, sx, sz), null, 'saw spot unreachable');
+  assert.equal(sim.findPath(sim.site.x, sim.site.z, dx, dz), null, 'door unreachable');
+  const v = sim.villagers[0];
+  v.job = 'sawyer';
+  sim.res.logs = 50; sim.res.planks = 0;
+  let fails = 0;
+  const find = sim.findPath.bind(sim);
+  sim.findPath = (...a) => { const r = find(...a); if (!r) fails++; return r; };
+  sim.t = sim.dayIndex() * DAY + DAY * 0.3;
+  for (let t = 0; t < DAY * 0.3; t += 0.1) updateVillager(sim, v, 0.1);
+  assert.equal(sim.res.logs, 50, 'no logs taken for a saw nobody can reach');
+  assert.ok(fails <= 2, `failed path searches in a morning: ${fails}`);
+});
+
+test('trades: a tanner whose vat spot and door are both walled in never starts the job', () => {
+  const { sim, v } = lone(7, 'tanner');
+  const p = sim.findPlot('tannery');
+  const b = sim.addBuilding('tannery', p.x, p.z, p.rot, 5);
+  const [sx, sz] = sim.toWorld(b, b.w / 2 + 1.2, 1.3);
+  const [dx, dz] = sim.doorOf(b);
+  // wall the vat spot and the door into a closed pocket
+  const mx = (sx + dx) / 2, mz = (sz + dz) / 2;
+  for (let k = 0; k < sim.occ.length; k++) {
+    const [x, z] = sim.terrain.cellCenter(k);
+    const d = Math.max(Math.abs(x - mx), Math.abs(z - mz));
+    if (d > 6 && d < 10 && sim.occ[k] === 0) sim.occ[k] = 99999;
+  }
+  assert.equal(sim.findPath(sim.site.x, sim.site.z, sx, sz), null, 'vat spot unreachable');
+  assert.equal(sim.findPath(sim.site.x, sim.site.z, dx, dz), null, 'door unreachable');
+  [v.x, v.z] = [sim.site.x, sim.site.z];
+  // the old code took hides, failed the walk and refunded them in the same tick, retrying every few seconds
+  let hides = 3, taken = 0;
+  Object.defineProperty(sim.res, 'hides', { get: () => hides, set: (n) => { if (n < hides) taken++; hides = n; } });
+  sim.t = sim.dayIndex() * DAY + DAY * 0.3;
+  for (let t = 0; t < DAY * 0.3; t += 0.1) updateVillager(sim, v, 0.1);
+  assert.equal(taken, 0, 'no hides taken for a vat nobody can reach');
+});
