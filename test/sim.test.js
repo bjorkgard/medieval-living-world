@@ -266,6 +266,12 @@ for (const seed of TRADE_SEEDS) {
     assert.ok(oxPlow > 0, 'an ox pulled the plough');
   });
 
+  test(`livestock seed ${seed}: herds keep adults, so the byre has at least 2 adult cows`, () => {
+    const { sim } = tradeRun(seed);
+    const byre = sim.complete('byre');
+    assert.ok(adultsIn(sim, byre).length >= 2, `adult cows ${adultsIn(sim, byre).length} of ${byre.herd}`);
+  });
+
   test(`trades seed ${seed}: trade goods stay bounded`, () => {
     const { max } = tradeRun(seed);
     for (const k of GOODS) assert.ok(max[k] <= TRADE_CAP, `${k} peaked at ${max[k].toFixed(1)}`);
@@ -598,6 +604,74 @@ test('oxen: an aborted plough returns the ox to the byre, and the butcher never 
   v.job = 'butcher';
   for (let i = 0; i < 12000 && byre.herd > HERDS.byre.keep; i++) updateVillager(sim, v, 0.1);
   assert.equal(sim.livestock.filter((a) => a.kind === 'ox').length, 2, 'both oxen alive');
+});
+
+// ---------------------------------------------------------------- young stock and breeding stock
+const adultsIn = (sim, yard) => sim.livestock.filter((a) => a.yard === yard.id && a.kind === HERDS[yard.model].kind && !a.young);
+
+test('livestock: a calf grows into an adult cow after about a year', () => {
+  const { sim } = lone(7, 'none');
+  const byre = finish(sim, 'byre');
+  spawnStock(sim, byre, 1, true);
+  const calf = sim.livestock.at(-1);
+  assert.ok(calf.young);
+  const t0 = sim.t;
+  sim.t = t0 + YEAR * 0.9; sim.daily();
+  assert.ok(calf.young, 'still a calf after 0.9 year');
+  sim.t = t0 + YEAR * 1.05; sim.daily();
+  assert.ok(!calf.young, 'an adult after a year');
+});
+
+test('livestock: spring breeding needs at least one adult in the herd', () => {
+  const { sim } = lone(7, 'none');
+  const byre = finish(sim, 'byre');
+  for (const a of sim.livestock) if (a.yard === byre.id) a.young = true; // a herd of calves only
+  sim.rng = () => 0; // every roll would breed
+  const herd = byre.herd;
+  sim.daily();
+  assert.equal(byre.herd, herd, 'no births without an adult');
+  sim.livestock.find((a) => a.yard === byre.id).young = false;
+  sim.daily();
+  assert.ok(byre.herd > herd, 'births with an adult');
+});
+
+test('livestock: the butcher prefers adults but never leaves fewer than 2 adults', () => {
+  for (const [adults, young] of [[2, 4], [3, 3], [6, 0]]) {
+    const { sim, v } = lone(7, 'butcher');
+    const s = sim.findPlot('butcher');
+    sim.addBuilding('butcher', s.x, s.z, s.rot, 5).stock = 0;
+    const p = sim.findPlot('byre');
+    const byre = sim.addBuilding('byre', p.x, p.z, p.rot, 5);
+    spawnStock(sim, byre, adults);
+    spawnStock(sim, byre, young, true);
+    let firstAdult = null;
+    for (let i = 0; i < 20000 && byre.herd > HERDS.byre.keep; i++) {
+      const n = adultsIn(sim, byre).length;
+      updateVillager(sim, v, 0.1);
+      if (firstAdult === null && byre.herd < adults + young) firstAdult = adultsIn(sim, byre).length < n;
+      assert.ok(adultsIn(sim, byre).length >= 2, `${adults}+${young}: adults ${adultsIn(sim, byre).length}`);
+    }
+    assert.equal(byre.herd, HERDS.byre.keep, `${adults}+${young}: slaughtered down to the keep number`);
+    assert.equal(firstAdult, adults > 2, `${adults}+${young}: the first animal taken is an adult only while more than 2 adults stand`);
+  }
+});
+
+test('paths: a villager whose home door is walled in does not search the whole map every retry', () => {
+  const { sim, v } = lone(7, 'none');
+  const p = sim.findPlot('house');
+  const h = sim.addBuilding('house', p.x, p.z, p.rot, 5);
+  h.occupants.push(v.id); v.home = h.id;
+  const [dx, dz] = sim.doorOf(h);
+  const k = sim.terrain.cellOf(dx, dz);
+  for (const dk of [-512, -511, -510, -509, -508, -257, -256, -255, -1, 1, 255, 256, 257, 508, 509, 510, 511, 512, -2, 2, -258, -254, 254, 258]) sim.occ[k + dk] = h.id; // a ring of wall round the door cell
+  sim.occ[k] = 0;
+  assert.equal(sim.findPath(sim.site.x, sim.site.z, dx, dz), null, 'door is unreachable');
+  sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.9; // night: he wants to go home
+  let floods = 0;
+  const find = sim.pf.find.bind(sim.pf);
+  sim.pf.find = (...a) => { const r = find(...a); if (!r) floods++; return r; };
+  for (let i = 0; i < 600; i++) updateVillager(sim, v, 0.1);
+  assert.ok(floods <= 1, `failed searches in 60 s: ${floods}`);
 });
 
 test('builders: when every bed is taken, a house is served before older projects', () => {

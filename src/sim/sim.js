@@ -39,6 +39,7 @@ export class Sim {
     this.bridgeH = new Float32Array(NN).fill(NaN);
     this.extraCost = new Float32Array(NN);
     this.pf = new Pathfinder((k) => this.costAt(k));
+    this.noPath = new Map(); // start cell * NN + target cell -> sim time until which findPath refuses it
     this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0, honey: 0 };
     this.sales = 0; // food moved from shop counters into the store by villagers' errands
     this.made = {}; // livestock products so far: eggs, milk, honey, and each slaughter's cut and hides
@@ -104,9 +105,17 @@ export class Sim {
     return h;
   }
 
+  // A failed search floods the whole map, so the same start and target cells are not searched again for a day
+  // (a villager whose home door is walled in retried all night, every 1.5 s).
   findPath(sx, sz, tx, tz) {
+    const key = this.terrain.cellOf(sx, sz) * NN + this.terrain.cellOf(tx, tz);
+    if (this.noPath.get(key) > this.t) return null;
     const cells = this.pf.find(sx, sz, tx, tz);
-    if (!cells) return null;
+    if (!cells) {
+      if (this.noPath.size > 4096) this.noPath.clear();
+      this.noPath.set(key, this.t + DAY);
+      return null;
+    }
     const pts = [[sx, sz]];
     for (let i = 1; i < cells.length - 1; i++) pts.push(this.terrain.cellCenter(cells[i]));
     pts.push([tx, tz]);
@@ -786,10 +795,11 @@ export class Sim {
     });
     this.arrivals();
     this.familyDaily();
-    // livestock breeds in spring
+    // young stock grows up after a year; livestock breeds in spring, only in a herd with an adult
+    for (const a of this.livestock) if (a.young && this.t - a.born >= YEAR) a.young = false;
     if (this.seasonIndex() === 0) for (const b of this.buildings) {
       const h = b.stage === 5 && HERDS[b.model];
-      if (h && b.herd < h.cap && this.rng() < h.p) spawnStock(this, b, Math.min(h.litter, h.cap - b.herd), true);
+      if (h && b.herd < h.cap && this.livestock.some((a) => a.yard === b.id && a.kind === h.kind && !a.young) && this.rng() < h.p) spawnStock(this, b, Math.min(h.litter, h.cap - b.herd), true);
     }
     if (this.festival > 0) this.festival--;
   }

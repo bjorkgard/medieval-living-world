@@ -31,14 +31,14 @@ export function yardSpot(sim, yard) {
   return sim.toWorld(yard, (sim.rng() - 0.5) * yard.w * 0.7, (sim.rng() - 0.5) * yard.d * 0.7);
 }
 
-// young: born in the enclosure (drawn smaller), not part of the starting herd. Another kind (oxen at the byre) lives
+// young: born in the enclosure (drawn smaller), not part of the starting herd; grows up a YEAR after `born` (sim.daily). Another kind (oxen at the byre) lives
 // in the yard without counting in its herd. rider: villager who booked the animal; out: 'ride', 'tether' or 'plow'.
 export function spawnStock(sim, yard, n, young = false, kind = HERDS[yard.model].kind) {
   if (kind === HERDS[yard.model].kind) yard.herd = (yard.herd || 0) + n;
   for (let i = 0; i < n; i++) {
     // ids from nextId, not the array length: the butcher removes animals, so lengths repeat
     const [x, z] = yardSpot(sim, yard);
-    sim.livestock.push({ id: sim.nextId++, kind, yard: yard.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, young, rider: 0, out: null });
+    sim.livestock.push({ id: sim.nextId++, kind, yard: yard.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, young, born: sim.t, rider: 0, out: null });
   }
 }
 

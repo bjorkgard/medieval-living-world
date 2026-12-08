@@ -389,8 +389,14 @@ function butcherTask(sim, v) {
       doit(() => { v.load = null; }),
     ], () => { if (!done) { sim.res.meat += n; spill(sim, 'meat'); } });
   }
-  const yard = !full && Object.keys(HERDS).flatMap((m) => sim.completeAll(m)).find((y) => HERDS[y.model].keep && y.herd > HERDS[y.model].keep);
-  const beast = yard && sim.livestock.find((s) => s.yard === yard.id && s.kind === HERDS[yard.model].kind);
+  // above the keep number: an adult while more than 2 adults stand, otherwise a young one; 2 adults always stay to breed
+  let beast = null, yard = null;
+  for (const y of full ? [] : Object.keys(HERDS).flatMap((m) => sim.completeAll(m))) {
+    if (!HERDS[y.model].keep || y.herd <= HERDS[y.model].keep) continue;
+    const herd = sim.livestock.filter((s) => s.yard === y.id && s.kind === HERDS[y.model].kind);
+    beast = herd.filter((s) => !s.young).length > 2 ? herd.find((s) => !s.young) : herd.find((s) => s.young);
+    if (beast) { yard = y; break; }
+  }
   if (beast) {
     const h = HERDS[yard.model];
     const [gx, gz] = sim.doorOf(yard);
@@ -400,7 +406,7 @@ function butcherTask(sim, v) {
       work(2, 'kneel', null, [beast.x, beast.z]),
       doit(() => {
         const i = sim.livestock.indexOf(beast);
-        if (i < 0 || yard.herd <= h.keep) return false;
+        if (i < 0 || yard.herd <= h.keep || (!beast.young && sim.livestock.filter((s) => s.yard === yard.id && s.kind === h.kind && !s.young).length <= 2)) return false;
         sim.livestock.splice(i, 1);
         yard.herd--;
         v.load = 'carcass';

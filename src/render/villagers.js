@@ -251,7 +251,7 @@ function makeCow(s) {
 }
 // Horse: legs swing on their own hinges (walk in the paddock, faster gait under a rider); the saddle shows while it is
 // out, a tethering post while it waits at a work spot.
-const HORSE_COLS = [0x6a4028, 0x3a2a20, 0xa07048, 0xd8d0c0, 0x8a5a30];
+const HORSE_COLS = [0x9a5a30, 0x7a4626, 0xb0703a, 0x8a5032, 0xa86a40]; // chestnut and bay shades; mane and tail darker
 export const SADDLE = 1.5; // rider's pelvis height above the ground
 function makeHorse(s) {
   const P = MATS.plain, col = HORSE_COLS[s.id % HORSE_COLS.length], dark = 0x2a2018;
@@ -652,7 +652,8 @@ export class VillagersView {
     for (const s of sim.livestock) {
       flock.add(s.id);
       let r = this.stock.get(s.id);
-      if (!r) { r = MAKE[s.kind](s); this.scene.add(r.root); this.stock.set(s.id, r); r.last = [s.x, s.z]; }
+      if (r && r.young !== s.young) { this.scene.remove(r.root); r.root.traverse((o) => o.geometry?.dispose()); r = null; } // grown up: redrawn full size
+      if (!r) { r = MAKE[s.kind](s); this.scene.add(r.root); this.stock.set(s.id, r); r.last = [s.x, s.z]; r.young = s.young; }
       // out with a villager (ridden, at the plough) the sim moves it with him; judge movement from its position
       const moving = s.out ? Math.hypot(s.x - r.last[0], s.z - r.last[1]) > 0.002 : s.moving;
       r.last[0] = s.x; r.last[1] = s.z;
