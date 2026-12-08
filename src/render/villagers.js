@@ -284,13 +284,13 @@ function makeHorse(s) {
   return r;
 }
 
-// Ox: a heavy dark cow with a yoke; the plough behind it shows while it is at the plough (it walks 2.4 ahead of the farmer).
+// Ox: a heavy grey beast with a yoke, grey so it never reads as a (white or brown) cow; the plough behind it shows while it is at the plough (it walks 2.4 ahead of the farmer).
 function makeOx(s) {
-  const P = MATS.plain, base = s.id % 2 ? 0x5a3a26 : 0x7a5a40;
+  const P = MATS.plain, base = s.id % 2 ? 0x6e6a64 : 0x8c8780;
   const r = animal(geo((K) => {
     K.box(P, 0.75, 0.75, 1.5, 0, 1.05, 0, { color: base });
     K.box(P, 0.42, 0.45, 0.48, 0, 1.15, 0.95, { rx: 0.3, color: base }); // head
-    K.box(P, 0.34, 0.22, 0.14, 0, 1.0, 1.18, { rx: 0.3, color: 0x3a2a20 }); // muzzle
+    K.box(P, 0.34, 0.22, 0.14, 0, 1.0, 1.18, { rx: 0.3, color: 0x2e2c2a }); // muzzle
     for (const x of [-1, 1]) K.cone(P, 0.05, 0.4, 4, x * 0.32, 1.42, 0.9, { rz: -x * 1.3, color: 0xe8e0c8 }); // horns
     for (const [x, z] of [[-0.26, 0.55], [0.26, 0.55], [-0.26, -0.55], [0.26, -0.55]]) K.box(P, 0.16, 0.7, 0.16, x, 0.35, z, { color: base });
     K.box(P, 0.05, 0.65, 0.05, 0, 0.9, -0.78, { rx: 0.15, color: base }); // tail
