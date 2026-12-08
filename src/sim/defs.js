@@ -16,6 +16,8 @@ const S = (stone = 0, planks = 0, logs = 0, tools = 0) => {
   return out;
 };
 
+export const FAMILY_CAP = [4, 6, 8]; // family house beds per level 1..3
+
 // stages: resources delivered before each of foundation/frame/walls/roof can be worked.
 // work: builder-seconds per stage (staked->foundation ... roof->complete).
 // site: placement preference. minPop/prio/max drive the planner.
@@ -47,7 +49,17 @@ export const DEFS = {
   keep: { label: 'Keep', w: 12, d: 12, stages: [S(8), S(6, 3), [...S(10), ['leather', 2]], S(0, 3, 0, 2)], work: 8, site: 'high', minPop: 36, prio: 5, max: 1 },
   stonewall: { label: 'Stone wall', ring: true, stages: [S(8), S(8), S(10), S(6)], work: 8, minPop: 44, prio: 4, max: 1, needs: 'palisade' },
   bridge: { label: 'Bridge', stages: [[], S(0, 2), S(0, 2), S(0, 1)], work: 3 },
+  // family life: a couple's own house grows by extensions; playfield once there are children; graveyard on the first death
+  family: { label: 'Family house', w: 8, d: 6, cap: FAMILY_CAP[0], stages: [S(2), S(0, 2), S(0, 2), S(0, 2)], work: 4, site: 'any' },
+  extension: { label: 'House extension', w: 4, d: 6, stages: [S(1), S(0, 2), S(0, 2), S(0, 1)], work: 3 },
+  playfield: { label: 'Playfield', w: 9, d: 7, stages: [[], S(0, 1, 1), S(0, 1), []], work: 2, site: 'center', walk: true },
+  graveyard: { label: 'Graveyard', w: 8, d: 6, site: 'grave', walk: true },
 };
+export const MAX_POP = 90; // births and arrivals both stop here
+
+// Ages in sim years: baby stays indoors, children and teens play, adults work, elders rest and die from 15 (certain by 18).
+export const AGE = { CHILD: 0.5, TEEN: 2.5, ADULT: 4, ELDER: 13, OLD: 15, MAX: 18 };
+export const stageOf = (age) => (age < AGE.CHILD ? 'baby' : age < AGE.TEEN ? 'child' : age < AGE.ADULT ? 'teen' : age < AGE.ELDER ? 'adult' : 'elder');
 
 // Trade materials: a stage asks for them only once the building that makes them is complete.
 export const PRODUCER = { leather: 'tannery', cloth: 'weaver' };
@@ -56,7 +68,7 @@ export const TRADE_CAP = 12; // store limit for meat, grain, hides, wool, leathe
 export const BATCH = 4; // meat a butcher cuts or grain a baker bakes per task
 export const PEN_KEEP = 6; // the butcher slaughters only from a pen with more sheep than this
 
-export const HOME_TYPES = new Set(['tent', 'house', 'tavern']);
+export const HOME_TYPES = new Set(['tent', 'house', 'tavern', 'family']);
 export const MILESTONES = Object.entries(DEFS).filter(([, d]) => d.minPop).map(([type, d]) => ({ type, ...d }));
 
 export const NAMES_M = ['William', 'John', 'Thomas', 'Richard', 'Robert', 'Walter', 'Hugh', 'Roger', 'Ralph', 'Henry', 'Geoffrey', 'Simon', 'Gilbert', 'Adam', 'Nicholas', 'Peter', 'Stephen', 'Edmund', 'Alan', 'Osbert', 'Godwin', 'Baldwin', 'Reginald', 'Martin', 'Bartholomew', 'Edward', 'Alfred', 'Lambert', 'Miles', 'Giles'];
