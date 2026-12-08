@@ -5,6 +5,7 @@
 // --focus also takes rider, tether and plow: the sim runs on (up to 2000 s) until one shows by day, then pauses and frames it.
 // --focus event:<kind>[@phase][+s] starts that village event (running on until it may), waits for the phase and s more
 // sim seconds, pauses and lets the camera director fly there; wedding does the same for a wedding feast.
+// event:fire@ruin makes that fire too fierce to put out, so the shot shows the burnt ruin.
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -115,6 +116,7 @@ async function main() {
             for (let i = 0; i < 30000 && !ok; i++) { ok = s.startEvent('${kind}'); if (!ok) s.update(0.1); }
             if (!ok) return false;
             const e = s.event;
+            if (e.kind === 'fire' && '${phase}' === 'ruin') e.str = 5;
             for (let i = 0; i < 20000 && s.event === e && ${phase ? `e.phase !== '${phase}'` : 'false'}; i++) s.update(0.1);
             for (let i = 0; i < ${(+extra || 0) * 10} && s.event === e; i++) s.update(0.1);
             if (s.event !== e) return false;
@@ -133,7 +135,7 @@ async function main() {
         }
         console.log('  director', flown > 0 ? 'on the spot after ' + flown + ' s' : 'NOT ARRIVED');
         await sleep(2000);
-        if (at) await shot((kind === 'wedding' ? '' : 'event-') + kind);
+        if (at) await shot((kind === 'wedding' ? '' : 'event-') + kind + (phase ? '-' + phase : ''));
         continue;
       }
       if (PICK[type]) {

@@ -263,6 +263,7 @@ export class Sim {
   onComplete(b) {
     b.doneT = this.t;
     b.crew.clear();
+    if (b.fire && this.fireMended(b)) return; // repaired after a fire (events.js): nothing new comes with it
     if (b.owners) this.familyComplete(b);
     else this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, b.type !== 'house');
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });

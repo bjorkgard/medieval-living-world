@@ -6,7 +6,8 @@ import { YEAR, HERDS, stageOf } from '../src/sim/defs.js';
 import { EVENT_GAP, EVENT_MIN_GAP, EVENT_LIMIT, EVENT_KINDS } from '../src/sim/events.js';
 import { mulberry32 } from '../src/core/rng.js';
 import { spawnStock } from '../src/sim/animals.js';
-import { task, work, go } from '../src/sim/villagers.js';
+import { task, work, go, updateVillager } from '../src/sim/villagers.js';
+import { abortTask } from '../src/sim/sim.js';
 
 // Jump the clock to a season and part of the day without running the days between.
 function at(sim, season, frac) {
@@ -67,9 +68,9 @@ function play(sim, kind) {
     assert.ok((e.beasts || []).every((a) => !sim.livestock.includes(a)), 'an event animal among the livestock');
     assert.ok(sim.livestock.length <= stock, 'livestock grew during the event');
     assert.equal(sim.snapshot().population, sim.villagers.length);
-    assert.ok(t < EVENT_LIMIT[kind] + 1, `${kind} still running after ${t.toFixed(0)} s`);
+    assert.ok(t < (e.limit ?? EVENT_LIMIT[kind]) + 1, `${kind} still running after ${t.toFixed(0)} s`);
   }
-  assert.ok(!sim.lastEvent.timedOut, `${kind} ran into its time limit (${EVENT_LIMIT[kind]} s) in phase ${sim.lastEvent.phase}`);
+  assert.ok(!sim.lastEvent.timedOut, `${kind} ran into its time limit (${(e.limit ?? EVENT_LIMIT[kind]).toFixed(0)} s) in phase ${sim.lastEvent.phase}`);
   assert.equal(sim.villagers.length, pop, 'nobody born or lost to the event');
   assert.deepEqual(stuck(sim), [], 'villagers left in an event task');
   assert.equal(sim.visitors.length, 0, 'visitors gone');
@@ -376,4 +377,214 @@ test('events: the scheduler picks fairly among the kinds that can happen here, w
     seen[sim.event.kind] = (seen[sim.event.kind] || 0) + 1;
   }
   assert.deepEqual(Object.keys(seen).sort(), [...EVENT_KINDS].sort(), `kinds picked ${JSON.stringify(seen)}`);
+});
+
+// ---------------------------------------------------------------- phase 03: lost child, fire, carried notes
+const housed = (sim) => sim.villagers.filter((v) => sim.byId(v.home)?.stage === 5).length;
+
+test('events: a child lost in the forest is searched for by the village and the finder brings it home', () => {
+  const sim = village();
+  at(sim, 1, 0.52);
+  assert.ok(sim.startEvent('lost'));
+  const e = sim.event, kid = sim.villager(e.child);
+  assert.ok(['child', 'teen'].includes(stageOf(kid.age)), `lost: ${stageOf(kid.age)}`);
+  const r = play(sim, 'lost');
+  for (const ph of ['wander', 'lost', 'search', 'home', 'reunion']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
+  assert.ok(e.finder && e.finder !== kid.id, 'nobody found the child');
+  assert.ok(r.pulled.size >= 5, `searchers ${r.pulled.size}`);
+  const fan = [...e.fan.values()];
+  const spread = Math.max(...fan.flatMap((a) => fan.map((b) => Math.hypot(a[0] - b[0], a[1] - b[1]))));
+  assert.ok(fan.length >= 4 && spread > 30, `searchers fanned out ${fan.length} over ${spread.toFixed(0)} m`);
+  assert.ok(e.far > 25, `child only ${e.far.toFixed(0)} m from home`);
+  assert.ok(Math.hypot(kid.x - e.home[0], kid.z - e.home[1]) < 5, 'child home');
+});
+
+test('events: a lost child nobody finds walks home by itself', () => {
+  const sim = village();
+  at(sim, 1, 0.52);
+  assert.ok(sim.startEvent('lost'));
+  const e = sim.event, kid = sim.villager(e.child);
+  while (sim.event === e && e.phase !== 'search') sim.update(0.1);
+  sim.update(0.1);
+  for (const v of sim.villagers) if (v.ev === e.id && v.id !== kid.id) { v.ev = 0; abortTask(sim, v); } // the searchers give up
+  play(sim, 'lost');
+  assert.ok(!e.finder, 'found by nobody');
+  assert.ok(Math.hypot(kid.x - e.home[0], kid.z - e.home[1]) < 5, 'child walked home');
+});
+
+test('events: a search that runs into the night carries torches', () => {
+  const sim = village();
+  at(sim, 1, 0.69);
+  assert.ok(sim.startEvent('lost'));
+  const e = sim.event;
+  let torches = 0;
+  while (sim.event === e) { sim.update(0.1); if (sim.isNight() && e.phase === 'search') torches += sim.villagers.filter((v) => v.tool === 'torch').length; }
+  assert.ok(torches > 0, 'no torch in the night search');
+  assert.ok(!e.timedOut);
+  assert.deepEqual(stuck(sim), []);
+});
+
+test('events: no lost child without a child or teen in the village', () => {
+  const sim = village();
+  at(sim, 1, 0.55);
+  for (const v of sim.villagers) if (v.age < 4) v.age = 5;
+  assert.ok(!sim.startEvent('lost'));
+});
+
+// A fire on the first building the event dice pick that passes want(b); salts the dice until one does.
+function fire(make, want = () => true) {
+  for (let salt = 1; salt < 80; salt++) {
+    const sim = make();
+    at(sim, 1, 0.35);
+    sim.erng = mulberry32(salt);
+    if (!sim.startEvent('fire')) continue;
+    const b = sim.byId(sim.event.b);
+    if (want(b, sim)) return { sim, e: sim.event, b };
+  }
+  assert.fail('no fire on a wanted building');
+}
+const rain = (sim) => Object.assign(sim.weather, { kind: 'rain', cloud: 0.85, precip: 1, target: { cloud: 0.85, precip: 1 }, timer: DAY * 9 });
+function withWell(seed = 42) {
+  const sim = village(seed);
+  const p = sim.findPlot('well');
+  sim.addBuilding('well', p.x, p.z, p.rot, 5);
+  return sim;
+}
+
+test('events: a fire put out in time leaves the building standing; builders repair it and it works again', () => {
+  const { sim, e, b } = fire(withWell, (bb) => bb.type === 'house' && bb.occupants.length);
+  rain(sim);
+  const occ = [...b.occupants];
+  const r = play(sim, 'fire');
+  for (const ph of ['burn', 'line', 'douse']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
+  assert.equal(e.outcome, 'saved');
+  assert.ok(e.buckets > 0 && r.loads.has('bucket'), `buckets ${e.buckets}`);
+  assert.ok(r.pulled.size >= 4, `bucket line ${r.pulled.size}`);
+  assert.equal(b.stage, 4, 'needs a repair');
+  assert.equal(b.fire, 'repair');
+  for (let i = 0; i < DAY * 4 / 0.1 && b.stage < 5; i++) sim.update(0.1);
+  assert.equal(b.stage, 5, 'repaired');
+  assert.ok(!b.fire);
+  assert.deepEqual(b.occupants, occ, 'residents kept their home');
+});
+
+test('events: a fire not put out in time leaves a ruin that is rebuilt from the ground; residents are housed meanwhile', () => {
+  const { sim, e, b } = fire(withWell, (bb) => bb.type === 'house' && bb.occupants.length);
+  e.str = 5; // a fierce fire
+  const occ = [...b.occupants], before = housed(sim);
+  const r = play(sim, 'fire');
+  assert.ok(r.phases.has('burn'));
+  assert.equal(e.outcome, 'lost');
+  assert.equal(b.stage, 0, 'ruin');
+  assert.equal(b.fire, 'ruin');
+  assert.deepEqual(b.occupants, []);
+  assert.ok(occ.every((id) => sim.villager(id).home !== b.id), 'residents still in the ruin');
+  Object.assign(sim.res, { stone: 60, planks: 60, logs: 40, food: 400 });
+  for (let i = 0; i < DAY * 30 / 0.1 && b.stage < 5; i++) sim.update(0.1);
+  assert.equal(b.stage, 5, `rebuilt (stage ${b.stage})`);
+  assert.ok(!b.fire);
+  assert.ok(occ.every((id) => sim.villager(id).home === b.id), 'residents back home');
+  assert.ok(housed(sim) >= before, `housed ${before} -> ${housed(sim)}`);
+});
+
+test('events: fire never takes a tent, stockpile, well or animal yard, and no animal is harmed', () => {
+  const seen = new Set();
+  for (let salt = 1; salt <= 10; salt++) {
+    const sim = farmyard(42);
+    const p = sim.findPlot('well');
+    sim.addBuilding('well', p.x, p.z, p.rot, 5);
+    at(sim, 1, 0.35);
+    sim.erng = mulberry32(salt);
+    const before = herds(sim);
+    assert.ok(sim.startEvent('fire'));
+    const e = sim.event, b = sim.byId(e.b);
+    seen.add(b.type);
+    assert.ok(!['tent', 'stockpile', 'well', 'coop', 'sty', 'byre', 'pen', 'stable'].includes(b.type), `fire on the ${b.type}`);
+    if (salt % 2) e.str = 5;
+    play(sim, 'fire');
+    assert.equal(herds(sim), before, 'herds changed');
+    assert.ok(sim.livestock.every((a) => !a.yard || inYard(sim, a) || a.out), 'an animal left its yard');
+  }
+  assert.ok(seen.size >= 2, `fires on ${[...seen]}`);
+});
+
+// carried note: funerals are protected like weddings
+test('events: no event starts on a funeral morning before the funeral; one still running when it begins ends there', () => {
+  const sim = village();
+  at(sim, 1, 0.25);
+  const spot = [sim.site.x + 6, sim.site.z + 6];
+  sim.funeral = { day: sim.dayIndex(), at: spot, guests: new Set() };
+  assert.ok(!sim.startEvent('minstrel'), 'event before the funeral');
+  sim.funeral.day--; // yesterday's
+  assert.ok(sim.startEvent('minstrel'));
+  const e = sim.event;
+  const guests = sim.villagers.filter((v) => v.ev === e.id).map((v) => v.id);
+  assert.ok(guests.length >= 2);
+  sim.funeral = { day: sim.dayIndex(), at: spot, guests: new Set(guests) }; // someone died in the night
+  while (sim.event === e) sim.update(0.1);
+  assert.equal(e.cut, 'funeral');
+  assert.ok(sim.dayFrac() > 0.3 && sim.dayFrac() < 0.33, `ended at ${sim.dayFrac().toFixed(3)}`);
+  sim.update(0.1);
+  assert.deepEqual([...sim.funeral.guests].map((id) => sim.villager(id).name), [], 'guests not at the funeral');
+});
+
+// carried note: the butcher rechecks the animal before he takes it
+test('events: the butcher never takes an animal that broke out while he walked to it', () => {
+  const sim = createSimulation(7);
+  sim.villagers.length = 0;
+  sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.6;
+  sim.nextEventT = Infinity;
+  const v = sim.spawnVillager(sim.site.x, sim.site.z, false);
+  v.job = 'butcher';
+  const s = sim.findPlot('butcher');
+  sim.addBuilding('butcher', s.x, s.z, s.rot, 5).stock = 0;
+  const p = sim.findPlot('sty');
+  const sty = sim.addBuilding('sty', p.x, p.z, p.rot, 4);
+  sim.addWork(sty, 1e9);
+  spawnStock(sim, sty, 3);
+  updateVillager(sim, v, 0.1);
+  const face = v.task.actions.find((a) => a.k === 'work')?.face;
+  const pig = face && sim.livestock.find((a) => a.x === face[0] && a.z === face[1]);
+  assert.ok(pig, 'butcher on his way to a pig');
+  Object.assign(pig, { rider: 99999, out: 'loose' }); // it breaks out (events.js escape)
+  const herd = sty.herd;
+  for (let i = 0; i < 600 && v.task; i++) updateVillager(sim, v, 0.1);
+  assert.ok(sim.livestock.includes(pig), 'the runaway was slaughtered');
+  assert.equal(sty.herd, herd);
+});
+
+// carried note: the runaway is let go inside its yard
+test('events: an escaped animal is let go inside its yard', () => {
+  const out = [];
+  for (const seed of [42, 1, 5, 7, 31337]) for (const types of [['sty'], ['byre']]) {
+    const sim = farmyard(seed, types);
+    at(sim, 1, 0.3);
+    if (!sim.startEvent('escape')) continue;
+    const a = sim.event.beast;
+    play(sim, 'escape');
+    if (!inYard(sim, a)) out.push(`${seed} ${types}`);
+  }
+  assert.deepEqual(out, [], 'let go outside its yard');
+});
+
+// carried note: pilgrims timed out in grown villages, where chapel and fields lie far from the road in
+test('events: pilgrims in a spread-out village (chapel and fields far from the road) finish their round', () => {
+  const sim = createSimulation(42);
+  const c = sim.site, en = sim.entry, a0 = Math.atan2(en.x - c.x, en.z - c.z);
+  const far = (type, a) => {
+    for (let r = 75; r < 120; r += 3) for (let da = 0; da < 1.2; da += 0.1) for (const sg of [1, -1]) {
+      const ang = a + sg * da, x = c.x + Math.sin(ang) * r, z = c.z + Math.cos(ang) * r;
+      if (sim.plotCheck(type, x, z, 0) && sim.findPath(c.x, c.z, x, z + 6)) return sim.addBuilding(type, x, z, 0, 5);
+    }
+    return null;
+  };
+  const chapel = far('chapel', a0 - 1.3), farm = far('farm', a0 + 1.3); // on either side of the road in, far out
+  assert.ok(chapel && farm, 'far plots');
+  sim.planFields(farm); sim.makeFieldsLive(farm);
+  for (let i = 0; i < 6; i++) sim.spawnVillager(c.x + i, c.z + 2, i % 2 === 0);
+  at(sim, 1, 0.3);
+  assert.ok(sim.startEvent('pilgrims'));
+  const r = play(sim, 'pilgrims');
+  for (const ph of ['in', 'pray', 'bless', 'out']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
+  assert.ok(r.t > EVENT_LIMIT.pilgrims, `round took ${r.t.toFixed(0)} s, within the old ${EVENT_LIMIT.pilgrims.toFixed(0)} s limit`);
 });

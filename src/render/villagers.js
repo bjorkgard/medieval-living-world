@@ -134,7 +134,7 @@ function makeFigure(v) {
 
 // ------------- tools and loads (shared geometry) -------------
 let TOOLS = null, LOADS = null;
-const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket', 'lute', 'hen']); // loads held in both hands at hip height
+const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket', 'lute', 'hen', 'bucket']); // loads held in both hands at hip height
 function initProps() {
   const P = MATS.plain;
   const g = (fn) => { const m = new THREE.Mesh(geo(fn), BODY); m.castShadow = true; return m; };
@@ -170,6 +170,7 @@ function initProps() {
       K.box(P, 0.05, 0.5, 0.03, -0.16, -0.3, 0.3, { rz: 1.0, color: 0x6a4424 }); // neck
       K.box(P, 0.07, 0.12, 0.04, -0.38, -0.15, 0.3, { rz: 1.4, color: 0x4a2c18 }); // pegbox
     }),
+    bucket: () => g((K) => { K.cyl(P, 0.16, 0.12, 0.26, 8, 0, -0.66, 0.38, { color: 0x8a6a44 }); K.cyl(P, 0.165, 0.165, 0.03, 8, 0, -0.58, 0.38, { color: 0x404040 }); }),
     keg: () => g((K) => { K.cyl(P, 0.22, 0.19, 0.48, 9, 0, -0.05, -0.28, { color: 0xa07850 }); for (const y of [-0.2, 0.1]) K.cyl(P, 0.225, 0.225, 0.04, 9, 0, y, -0.28, { color: 0x404040 }); }),
   };
 }
@@ -633,6 +634,12 @@ export class VillagersView {
       case 'fall': // a dive that missed: flat out (ride() tips the whole figure forward), arms reaching ahead
         T.al = T.ar = -2.9; T.alz = 0.15; T.arz = -0.15; T.el = T.er = -0.1; T.nx = -0.7; T.tl = T.tr = 0.15; T.kl = T.kr = 0.3; T.cx = 0;
         break;
+      case 'pass': { // a bucket line: swinging the bucket on to the next one, turning from side to side
+        const c = Math.sin(t * 4);
+        T.al = T.ar = -0.9 + 0.25 * c; T.alz = 0.25; T.arz = -0.25; T.el = T.er = -0.6;
+        T.cy = 0.6 * c; T.cx = 0.15; T.kl = T.kr = 0.2;
+        break;
+      }
       case 'wave':
         T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
         T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;

@@ -9,8 +9,8 @@ export const work = (t, anim, tool = null, face = null, tick = null) => ({ k: 'w
 export const doit = (fn) => ({ k: 'do', fn });
 export const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
 // parts of the day (dayFrac) for gatherings: funeral in the morning, wedding feast and festival in the afternoon
-const FUNERAL = [0.3, 0.6], FESTIVAL_FROM = 0.45;
-export const WEDDING = [0.42, 0.75];
+export const FUNERAL = [0.3, 0.6], WEDDING = [0.42, 0.75];
+const FESTIVAL_FROM = 0.45;
 export const CREW_MAX = 10; // builders working one building at once
 // Riding: a worker whose first walk is longer than RIDE_DIST takes a free horse if fetching it saves time;
 // mounted he moves RIDE_SPEED times faster. Leisure rides: afternoons, LEISURE_P per adult per day.
@@ -410,9 +410,9 @@ function butcherTask(sim, v) {
       go(gx, gz),
       walk(beast.x, beast.z),
       work(2, 'kneel', null, [beast.x, beast.z]),
-      doit(() => {
+      doit(() => { // rechecked on the spot: it may have broken out (events.js) or the herd shrunk meanwhile
         const i = sim.livestock.indexOf(beast);
-        if (i < 0 || yard.herd <= h.keep || (!beast.young && sim.livestock.filter((s) => s.yard === yard.id && s.kind === h.kind && !s.young).length <= 2)) return false;
+        if (i < 0 || beast.rider || yard.herd <= h.keep || (!beast.young && sim.livestock.filter((s) => s.yard === yard.id && s.kind === h.kind && !s.young).length <= 2)) return false;
         sim.livestock.splice(i, 1);
         yard.herd--;
         v.load = 'carcass';

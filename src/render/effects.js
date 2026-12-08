@@ -202,6 +202,15 @@ export class Effects {
           e.acc -= 1;
           this.sparks.spawn(x, y, z, (Math.random() - 0.5) * 2.2, 1.5 + Math.random() * 2.5, (Math.random() - 0.5) * 2.2, 0.4 + Math.random() * 0.5, 0.22, 0.05, 1, 1.0, 0.55 + Math.random() * 0.3, 0.15);
         }
+      } else if (e.kind === 'blaze') { // a burning building (EventsView): k scales it
+        // tongues of flame in the smoke pool (normal blending, so they read by day over a bright roof), and dark smoke
+        e.acc += dt * 30 * e.k;
+        while (e.acc > 1) {
+          e.acc -= 1;
+          const r = Math.random(), c = (0.06 + Math.random() * 0.08) * amb;
+          this.smoke.spawn(x + (Math.random() - 0.5) * 1.6, y, z + (Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 0.4, 1.4 + r * 1.6, (Math.random() - 0.5) * 0.4, 0.6 + r * 0.5, 2.4, 0.6, 1, 1, 0.35 + r * 0.3, 0.05);
+          if (Math.random() < 0.4) this.smoke.spawn(x, y + 1, z, (Math.random() - 0.5) * 0.4, 1.2 + Math.random() * 0.6, (Math.random() - 0.5) * 0.4, 6 + Math.random() * 4, 2, 9, 0.8, c, c, c);
+        }
       } else if (e.kind === 'fire') {
         e.acc += dt * 40;
         while (e.acc > 1) {

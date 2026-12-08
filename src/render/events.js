@@ -1,9 +1,13 @@
-// Village events drawn outside the villagers (sim events.js): the giant turnip, the bee swarm and the light of the
-// torches carried against the wolf. The comet is in sky.js; event animals are drawn with the livestock.
+// Village events drawn outside the villagers (sim events.js): the giant turnip, the bee swarm, the light of the
+// torches carried against the wolf or on a night search, and a burning building's flames and smoke. The comet is in
+// sky.js; event animals are drawn with the livestock; a burnt ruin with the buildings.
 import * as THREE from 'three';
 import { Kit, MATS } from './kit.js';
 
 const SWARM_N = 120, TORCH_N = 6;
+// Flame spots along the ridge and down the slopes (fractions of w and d, then of the ridge height), so they burn
+// above the roof rather than hidden inside it.
+const FLAMES = [[-0.3, 0, 1], [-0.05, 0, 1], [0.2, 0, 1], [0.3, -0.25, 0.75], [-0.2, 0.25, 0.75]];
 
 export class EventsView {
   constructor(scene, sim, effects) {
@@ -29,6 +33,33 @@ export class EventsView {
     scene.add(this.swarm);
   }
 
+  // Flames and dark smoke over the roof, scaled by the fire's strength; once it is out (or the building lost) no new
+  // ones rise and the last smoke drifts off. A fire light while it burns.
+  updateFire(e) {
+    const F = this.fire, fx = this.effects;
+    if (F && F.id !== e?.id) {
+      fx.emitters = fx.emitters.filter((m) => !F.emitters.includes(m));
+      const i = fx.lightAnchors.indexOf(F.light);
+      if (i >= 0) fx.lightAnchors.splice(i, 1);
+      this.fire = null;
+    }
+    const b = e && this.sim.byId(e.b);
+    if (!b) return;
+    if (!this.fire) {
+      // ridge height of the steep roofs in models.js: ~2.8 m of wall, rising ~0.57 x the depth
+      const y = b.y + 2.8 + 0.57 * Math.min(b.w, b.d), c = Math.cos(b.rot), s = Math.sin(b.rot);
+      const at = ([fw, fd, fh]) => [b.x + fw * b.w * c + fd * b.d * s, b.y + (y - b.y) * fh + 0.2, b.z - fw * b.w * s + fd * b.d * c];
+      const emitters = FLAMES.map((f) => ({ kind: 'blaze', p: at(f), acc: 0, k: 0 }));
+      fx.emitters.push(...emitters);
+      this.fire = { id: e.id, emitters, light: { p: [b.x, y, b.z], color: new THREE.Color(0xff7a2a), kind: 'fire' } };
+    }
+    const k = e.outcome ? 0 : 0.4 + Math.min(1.5, e.str) * 1.6; // never quite out while it burns
+    for (const m of this.fire.emitters) m.k = k;
+    const L = fx.lightAnchors, i = L.indexOf(this.fire.light);
+    if (!e.outcome && i < 0) L.unshift(this.fire.light);
+    else if (e.outcome && i >= 0) L.splice(i, 1);
+  }
+
   update(time) {
     const sim = this.sim, e = sim.event;
     const turnip = e?.kind === 'turnip', bees = e?.kind === 'bees';
@@ -44,7 +75,8 @@ export class EventsView {
     }
     const L = this.effects.lightAnchors;
     for (const t of this.torches) { const i = L.indexOf(t); if (i >= 0) L.splice(i, 1); }
-    if (e?.kind === 'wolf') {
+    this.updateFire(e?.kind === 'fire' ? e : null);
+    if (e) {
       let n = 0;
       for (const v of sim.villagers) {
         if (v.tool !== 'torch' || !v.visible || n >= TORCH_N) continue;

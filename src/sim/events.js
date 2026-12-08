@@ -1,10 +1,10 @@
 // Rare village events: a comet, a giant turnip, pilgrims, a minstrel, a bee swarm, an escaped pig or cow, a wolf at
-// the pen, the tax collector, a knight errant. At most one plays at a time;
+// the pen, the tax collector, a knight errant, a child lost in the forest, a fire. At most one plays at a time;
 // it pulls villagers off their work into event tasks, and sim.focus() tells the camera where to look.
 // Methods mixed into Sim (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
 import { mulberry32, pick } from '../core/rng.js';
 import { DAY, SEASON, HERDS, stageOf } from './defs.js';
-import { abortTask, runAction, go, walk, work, doit, task, WEDDING } from './villagers.js';
+import { abortTask, runAction, go, walk, work, doit, task, WEDDING, FUNERAL } from './villagers.js';
 
 // ---------- rarity: all in one place ----------
 export const EVENT_GAP = SEASON * 2; // mean time from one event's end to the next
@@ -120,7 +120,7 @@ function chaseTask(sim, v, e) {
     return task([{ ...go(a.x, a.z), speed: 1.25, anim: 'run' }]);
   }
   if (e.phase === 'corner') return task([{ ...go(a.x, a.z), speed: 1.2, anim: 'run' }, doit(() => { e.catcher ||= v.id; }), work(DAY, 'idle')]);
-  if (e.phase === 'lead' && v.id === e.catcher) return task([...e.back(), doit(() => { e.home = true; })]);
+  if (e.phase === 'lead' && v.id === e.catcher) return task([...e.back(v), doit(() => { e.home = true; })]);
   return null;
 }
 // A villager who may chase or fight off something: adult or teen, not away, not a baby (sleepers too: they wake).
@@ -208,7 +208,13 @@ const KINDS = {
       if (!edge) return false;
       const n = 3 + Math.floor(sim.erng() * 3);
       Object.assign(e, { edge, chapel: (sim.complete('church') || sim.complete('chapel'))?.id || 0, x: edge[0], z: edge[1], phase: 'in' });
-      for (let i = 0; i < n; i++) visitor(sim, 'monk', edge[0] + (sim.erng() - 0.5) * 2, edge[1] + (sim.erng() - 0.5) * 2, { robe: true, dress: 0x5a4632, speed: 2, wait: i * 0.9 }); // in single file
+      // In a grown village the chapel and the fields lie far from the road in: the time limit is sized to this
+      // village's route (in, to the fields, out) at a monk's pace, so a long walk is never cut off near the end.
+      const [rx, rz] = KINDS.pilgrims.row(sim, e, 0, 1, 0), f = near(sim.fields.filter((ff) => ff.live), rx, rz)[0];
+      const leg = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz) * ROUTE_BEND;
+      const route = f ? leg(...edge, rx, rz) + leg(rx, rz, f.x, f.z) + leg(f.x, f.z, ...edge) : 2 * leg(...edge, rx, rz);
+      e.limit = Math.max(KINDS.pilgrims.limit, route / MONK_SPEED + (n - 1) * 0.9 + PRAY_T + 8 + PILGRIM_SLACK);
+      for (let i = 0; i < n; i++) visitor(sim, 'monk', edge[0] + (sim.erng() - 0.5) * 2, edge[1] + (sim.erng() - 0.5) * 2, { robe: true, dress: 0x5a4632, speed: MONK_SPEED, wait: i * 0.9 }); // in single file
     },
     tick(sim, e) {
       const lead = sim.visitors[0];
@@ -386,7 +392,9 @@ const KINDS = {
       // booked by the event: animals.js and the butcher leave it be; path fields for move()
       Object.assign(a, { rider: e.id, out: 'loose', speed: LOOSE_SPEED, path: null, pi: 0, cell: -1 });
       Object.assign(e, { beast: a, yard: yard.id, cx: c.x, cz: c.z, x: a.x, z: a.z, act: go(a.x, a.z), jink: 0, dives: 0, fell: new Map(), catcher: 0, phase: 'chase' });
-      e.back = () => [go(...sim.doorOf(yard)), walk(...yardIn(sim, yard)), doit(() => letGo(a))];
+      // let go where the catcher stands, inside (it trails 1.4 m behind him, which can still be the gateway), and home
+      // at once, or the lead would pull it back behind him for one more step
+      e.back = (v) => [go(...sim.doorOf(yard)), walk(...yardIn(sim, yard)), doit(() => { [a.x, a.z] = [v.x, v.z]; letGo(a); e.home = true; })];
       const chasers = near(sim.villagers.filter((v) => free(sim, v) && able(v)), a.x, a.z).slice(0, CHASERS);
       for (const v of chasers) sim.pullIn(v, e);
       if (!chasers.length) { letGo(a, yard, sim); return false; }
@@ -568,6 +576,151 @@ const KINDS = {
     },
     log: ['A knight errant rides into the village.', 'The knight thanks the village and rides on.'],
   },
+
+  // Afternoon: a child or teen wanders off into the forest. Missed a while later, the family raises the alarm and
+  // the adults fan out through the trees (with torches once it is dark); the first to come near brings the child
+  // home to the family. Nobody near by the search limit: the child finds the way home alone.
+  lost: {
+    limit: DAY * 2.5,
+    view: { dist: 24, pitch: 0.55 },
+    hours: [0.5, 0.7], // the search often runs on into the dusk
+    ok: (sim) => sim.villagers.some((v) => stage(v) === 'child' || stage(v) === 'teen'),
+    start(sim, e) {
+      const kids = sim.villagers.filter((v) => free(sim, v) && (stage(v) === 'child' || stage(v) === 'teen'));
+      if (!kids.length) return false;
+      const v = pick(sim.erng, kids), home = sim.byId(v.home), c = centre(sim), [hx, hz] = home ? sim.doorOf(home) : [c.x, c.z], T = sim.terrain;
+      let hide = null;
+      for (let i = 0; i < 40 && !hide; i++) {
+        const a = sim.erng() * Math.PI * 2, r = LOST_R[0] + sim.erng() * (LOST_R[1] - LOST_R[0]);
+        const x = hx + Math.sin(a) * r, z = hz + Math.cos(a) * r, k = T.cellOf(x, z);
+        if (k >= 0 && T.forest[k] > LOST_FOREST && !T.water[k] && !sim.occ[k] && sim.findPath(v.x, v.z, x, z)) hide = [x, z];
+      }
+      if (!hide) return false;
+      Object.assign(e, { child: v.id, name: v.name, home: [hx, hz], hide, x: v.x, z: v.z, crew: [], family: [], fan: new Map(), legs: new Map(), finder: 0, far: 0, phase: 'wander' });
+      sim.pullIn(v, e);
+    },
+    tick(sim, e) {
+      const kid = sim.villager(e.child), since = e.t - e.phaseT;
+      if (!kid) return true;
+      e.far = Math.max(e.far, Math.hypot(kid.x - e.home[0], kid.z - e.home[1]));
+      if (e.phase === 'wander' || e.phase === 'lost') {
+        e.x = kid.x; e.z = kid.z;
+        if (e.phase === 'wander') { if (e.there) sim.setPhase(e, 'lost'); return false; }
+        if (since < ALARM_T) return false;
+        sim.setPhase(e, 'search');
+        sim.addLog(`${e.name} is missing! The whole village searches the forest.`, true);
+        e.a0 = sim.erng() * Math.PI * 2; // where the fan starts: nobody knows which way the child went
+        // adults, woken if need be (abortTask wakes a sleeper), nearest the child's home first
+        e.crew = near(sim.villagers.filter((v) => able(v) && !v.inBoat && stage(v) === 'adult'), ...e.home).slice(0, SEARCHERS).map((v) => v.id);
+        for (const id of e.crew) sim.pullIn(sim.villager(id), e);
+      } else if (e.phase === 'search') {
+        let best = null, bd = Infinity; // the camera stays with the searcher nearest the child
+        for (const id of e.crew) {
+          const v = sim.villager(id), d = v && v.ev === e.id ? Math.hypot(v.x - kid.x, v.z - kid.z) : Infinity;
+          if (d < bd) { bd = d; best = v; }
+        }
+        if (best) { e.x = best.x; e.z = best.z; }
+        if (best && bd < FIND_R) e.finder = best.id;
+        if (!e.finder && since < SEARCH_T) return false;
+        sim.setPhase(e, 'home', true); // the other searchers go back to their day
+        if (e.finder) sim.addLog(`${best.name} has found ${e.name}!`);
+        // the family waits at the door: parents, else the grown-ups of the house
+        const house = sim.byId(kid.home);
+        const kin = sim.villagers.filter((v) => v !== kid && v.id !== e.finder && stage(v) !== 'baby' && (kid.parents?.includes(v.id) || (house && v.home === house.id && stage(v) === 'adult')));
+        e.family = kin.slice(0, 4).map((v) => v.id);
+        for (const v of kin.slice(0, 4)) sim.pullIn(v, e);
+      } else if (e.phase === 'home') {
+        const lead = sim.villager(e.finder) || kid;
+        e.x = lead.x; e.z = lead.z;
+        if (e.back) sim.setPhase(e, 'reunion', true);
+      } else return since > REUNION_T;
+      return false;
+    },
+    task(sim, v, e) {
+      if (e.done.has(v.id)) return null;
+      const kid = v.id === e.child, [hx, hz] = e.home;
+      if (e.phase === 'wander') return kid ? task([go(...e.hide), doit(() => { e.there = true; }), work(DAY, 'kneel')]) : null;
+      if (e.phase === 'lost' || e.phase === 'search') {
+        if (kid) return task([work(DAY, 'kneel')]); // sits under the trees, crying
+        const i = e.crew.indexOf(v.id);
+        return i < 0 ? null : searchTask(sim, v, e, i);
+      }
+      if (e.phase === 'home') {
+        const finder = sim.villager(e.finder);
+        if (kid) { // waits for the finder, then they walk home together
+          const wait = work(DAY, 'kneel', null, null, () => { if (!finder || e.met) wait.t = 0; });
+          return task([wait, go(...spot(sim, hx, hz, 0.5, 1.5)), doit(() => { e.back = true; }), work(DAY, 'idle')]);
+        }
+        if (v.id === e.finder) return task([go(e.hide[0] + 0.8, e.hide[1]), work(1.5, 'wave'), doit(() => { e.met = true; }), go(...spot(sim, hx, hz, 1, 2.5)), work(DAY, 'idle')]);
+        if (e.family.includes(v.id)) return task([go(...spot(sim, hx, hz, 1.5, 3.5)), work(DAY, 'idle', null, [e.x, e.z])]);
+        return null;
+      }
+      if (e.phase === 'reunion' && (kid || v.id === e.finder || e.family.includes(v.id))) return task([work(REUNION_T, kid ? 'wave' : 'dance'), doit(() => { e.done.add(v.id); })]);
+      return null;
+    },
+    log: [(e) => `${e.name} wanders off towards the trees.`, (e) => (e.finder ? `${e.name} is home safe, and the family hugs the finder.` : `${e.name} finds the way home alone, to tears and hugs.`)],
+  },
+
+  // By day: one building catches fire. Flames and smoke grow with the fire's strength; villagers form a bucket line
+  // from the well (or the nearest bank) to the door, and every bucket and the rain knock it down. Out before the burn
+  // limit: the building stands and needs a repair (its roof stage built again). Not: it burns down to a ruin that is
+  // rebuilt from the ground through the usual build, its residents put up elsewhere meanwhile. Fire never spreads.
+  fire: {
+    limit: DAY * 1.6,
+    view: { dist: 26, pitch: 0.5 },
+    hours: [0.28, 0.62],
+    ok: (sim) => sim.buildings.some(burnable),
+    start(sim, e) {
+      const cands = sim.buildings.filter(burnable);
+      if (!cands.length) return false;
+      const b = pick(sim.erng, cands), [dx, dz] = sim.doorOf(b), src = waterNear(sim, dx, dz);
+      const path = src && sim.findPath(src[0], src[1], dx, dz);
+      if (!path) return false;
+      const helpers = near(sim.villagers.filter((v) => free(sim, v) && able(v)), dx, dz);
+      if (!helpers.length) return false;
+      let len = 0;
+      for (let i = 1; i < path.length; i++) len += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+      const n = Math.min(helpers.length, LINE_MAX, Math.ceil(len / LINE_GAP) + 1);
+      Object.assign(e, {
+        b: b.id, x: b.x, z: b.z, src, str: FIRE_START, gap: len / Math.max(1, n - 1), spots: along(path, len, n), flow: 0, acc: 0,
+        buckets: 0, ready: new Set(), crew: helpers.slice(0, n).map((v) => v.id), outcome: null, label: b.label.toLowerCase(), phase: 'burn',
+      });
+      b.fire = 'burning';
+    },
+    tick(sim, e, dt) {
+      const b = sim.byId(e.b), since = e.t - e.phaseT;
+      if (!b) return true;
+      if (e.outcome) return since > AFTER_T;
+      const wet = sim.weather.kind === 'rain' ? sim.weather.precip : 0;
+      e.str = Math.min(FIRE_MAX, e.str + dt * (FIRE_GROW * (1 - wet) - RAIN_DOUSE * wet));
+      if (e.phase === 'burn' && since > FIRE_SPOT) { // smoke is seen: everyone runs for buckets
+        sim.setPhase(e, 'line');
+        for (const id of e.crew) sim.pullIn(sim.villager(id), e);
+      } else if (e.phase === 'line' && (e.crew.every((id) => e.ready.has(id) || !sim.villager(id)) || since > LINE_T)) sim.setPhase(e, 'douse');
+      else if (e.phase === 'douse') { // a bucket every few seconds, slower down a sparse line
+        const every = BUCKET_T + e.gap * BUCKET_M;
+        e.acc += dt;
+        while (e.acc >= every) { e.acc -= every; e.buckets++; e.str -= BUCKET_HIT; }
+        e.flow = e.acc / every;
+      }
+      if (e.str <= 0) { e.str = 0; douse(sim, e, b, 'saved'); } else if (e.t > BURN_LIMIT) douse(sim, e, b, 'lost');
+      return false;
+    },
+    task(sim, v, e) {
+      const i = e.crew.indexOf(v.id), b = sim.byId(e.b);
+      if (i < 0 || !b || e.done.has(v.id)) return null;
+      const done = doit(() => { e.done.add(v.id); });
+      if (e.outcome === 'saved') return task([work(3, 'wave'), done]);
+      if (e.outcome === 'lost') return task([work(4, 'idle', null, [b.x, b.z]), done]);
+      if (e.phase !== 'line' && e.phase !== 'douse') return null;
+      const n = e.crew.length, next = e.spots[i + 1] || [b.x, b.z];
+      // the bucket goes hand to hand down the line, from the water to the one at the door who throws it
+      const pass = work(DAY, 'pass', null, next, () => { v.load = Math.floor(e.flow * n) === i ? 'bucket' : null; });
+      return task([{ ...go(...e.spots[i]), speed: 1.2, anim: 'run' }, doit(() => { e.ready.add(v.id); }), pass]);
+    },
+    end(sim, e) { const b = sim.byId(e.b); if (b && !e.outcome) douse(sim, e, b, 'saved'); }, // cut off: the rest put it out
+    log: [(e) => `Fire! The ${e.label} is burning. Everyone runs for buckets.`, (e) => (e.outcome === 'lost' ? `The ${e.label} has burnt down. It must be built again.` : `The fire at the ${e.label} is out. It needs a new roof.`)],
+  },
 };
 const TURNIP_GROW = DAY * 0.2, TURNIP_PULL = 8, TURNIP_CREW = 6, TURNIP_FOOD = 30;
 const PRAY_T = 12, PRAY_FOLK = 4, BLESS_GROWTH = 0.15, BLESS_FOOD = 6;
@@ -576,6 +729,71 @@ const SWARM_SPEED = 3.6, FLEE = 1.7, SWIM_T = 6, LOOP_R = 24;
 const CHASERS = 5, LOOSE_SPEED = 3.4, LOOSE_R = 22, CHASE_T = 18, DIVE_R = 1.3, DIVE_T = 1.6;
 const WOLF_R = [20, 35], WOLF_SPEED = 1.8, ALARM_R = 18, DEFENDERS = 4, SCARE_R = 5, LURK_T = 14, FLEE_RUN = 4, WOLF_TAKE = 0.15;
 const TAX = 0.05, HIDERS = 2, PAYERS = 3, COLLECT_T = DAY * 0.3;
+const MONK_SPEED = 2, ROUTE_BEND = 1.4, PILGRIM_SLACK = 20; // paths run ~1.4x the straight line
+const LOST_R = [35, 75], LOST_FOREST = 0.2, ALARM_T = 6, SEARCHERS = 8, FIND_R = 9, SEARCH_T = DAY * 0.8, REUNION_T = 5;
+const FIRE_START = 0.3, FIRE_GROW = 0.01, FIRE_MAX = 1.5, RAIN_DOUSE = 0.03, BURN_LIMIT = DAY * 1.1, FIRE_SPOT = 3, AFTER_T = 5;
+const LINE_MAX = 12, LINE_GAP = 2.5, LINE_T = 25, BUCKET_T = 0.8, BUCKET_M = 0.3, BUCKET_HIT = 0.05;
+// What can burn: houses, homes and trades with walls and a roof. Not tents, the stockpile, the well (the water),
+// walk-in yards (animals), docks (boats come with completion), the sawpit or sawmill (a burnt one could not saw the
+// planks for its own rebuild), the hives, bridges or walls.
+const FIRE_MODELS = new Set(['house', 'family', 'farm', 'smithy', 'chapel', 'mill', 'butcher', 'tannery', 'bakery', 'weaver', 'brewery', 'tavern', 'church', 'keep']);
+const burnable = (b) => b.stage === 5 && FIRE_MODELS.has(b.model) && !b.extending && !b.fire;
+
+// One searcher's next leg: a zig-zag through his own slice of the forest ring round the child's home, out and back
+// across it, calling the child's name at each stop. Torches once dusk falls.
+function searchTask(sim, v, e, i) {
+  const n = e.crew.length, leg = e.legs.get(v.id) || 0, d = Math.hypot(e.hide[0] - e.home[0], e.hide[1] - e.home[1]);
+  const a = e.a0 + (i / n) * Math.PI * 2 + (leg % 2 ? 0.6 : -0.6) * (Math.PI / n), r = d * SWEEP[leg % SWEEP.length];
+  const [x, z] = spot(sim, e.home[0] + Math.sin(a) * r, e.home[1] + Math.cos(a) * r, 0, 3);
+  if (!leg) e.fan.set(v.id, [x, z]);
+  const lit = sim.dayFrac() > 0.74 || sim.dayFrac() < 0.25, next = () => e.legs.set(v.id, leg + 1);
+  return task([...(lit ? [doit(() => { v.tool = 'torch'; })] : []), go(x, z), work(2.5, 'wave', lit ? 'torch' : null), doit(next)], next);
+}
+const SWEEP = [0.55, 0.85, 1.15, 1.45, 1.15, 0.85];
+
+// The well's door or the nearest dry bank cell next to open water, whichever is nearer (x, z); null when neither.
+function waterNear(sim, x, z) {
+  const T = sim.terrain, well = sim.complete('well');
+  let best = well ? sim.doorOf(well) : null, bd = best ? Math.hypot(best[0] - x, best[1] - z) : Infinity;
+  for (let dz = -90; dz <= 90; dz += 2) for (let dx = -90; dx <= 90; dx += 2) {
+    const px = x + dx, pz = z + dz, k = T.cellOf(px, pz), d = Math.hypot(dx, dz);
+    if (d >= bd || k < 0 || T.water[k] || T.waterDist[k] !== 1 || sim.occ[k]) continue;
+    bd = d; best = [px, pz];
+  }
+  return best;
+}
+
+// n points spread evenly along a path of length len (the first at its start, the last at its end).
+function along(path, len, n) {
+  const out = [];
+  for (let j = 0; j < n; j++) {
+    let s = n > 1 ? (len * j) / (n - 1) : len, i = 1;
+    for (; i < path.length - 1; i++) {
+      const L = Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+      if (s <= L) break;
+      s -= L;
+    }
+    const [ax, az] = path[i - 1], [bx, bz] = path[i], L = Math.hypot(bx - ax, bz - az) || 1, f = Math.min(1, s / L);
+    out.push([ax + (bx - ax) * f, az + (bz - az) * f]);
+  }
+  return out;
+}
+
+// The fire is out (saved: its roof stage is built again, a short builder job) or the building is lost (a ruin at
+// stage 0, rebuilt through the usual build; residents put up elsewhere, a shop's counter stock carried out first).
+function douse(sim, e, b, outcome) {
+  e.outcome = outcome;
+  if (outcome === 'saved') Object.assign(b, { stage: 4, work: 0, fire: 'repair' });
+  else {
+    b.evicted = [...b.occupants];
+    for (const id of b.occupants) { const v = sim.villager(id); if (v) v.home = 0; }
+    if (b.stock) { sim.res.food += b.stock; b.stock = 0; }
+    Object.assign(b, { stage: 0, work: 0, delivered: {}, inTransit: {}, occupants: [], fire: 'ruin', rev: (b.rev || 0) + 1 });
+    b.crew.clear();
+    sim.rehouse();
+  }
+  sim.setPhase(e, outcome === 'saved' ? 'out' : 'ruin', true);
+}
 
 // A spot inside a yard (events roll erng, so not animals.js yardSpot) and an animal let go there.
 function yardIn(sim, y) { return sim.toWorld(y, (sim.erng() - 0.5) * y.w * 0.6, (sim.erng() - 0.5) * y.d * 0.6); }
@@ -617,7 +835,7 @@ export const EventLife = {
   // Starts an event of this kind now if it can happen here and now; false otherwise (also while another plays).
   startEvent(kind) {
     const K = KINDS[kind];
-    if (this.event || !K || this.feastAhead() || !fits(this, K) || !inHours(this, K)) return false;
+    if (this.event || !K || this.gathering() || !fits(this, K) || !inHours(this, K)) return false;
     const e = { id: this.nextId++, kind, phase: 'start', x: 0, z: 0, t: 0, phaseT: 0, done: new Set() };
     if (K.start(this, e) === false) { this.visitors = []; return false; }
     this.event = e;
@@ -644,7 +862,8 @@ export const EventLife = {
       else this.eventKind = null;
       return;
     }
-    if (this.feastAhead() && this.dayFrac() > WEDDING[0]) { e.cut = 'wedding'; this.endEvent(); return; }
+    const g = this.gathering();
+    if (g && this.dayFrac() > g.from) { e.cut = g.cut; this.endEvent(); return; }
     e.t += dt;
     const K = KINDS[e.kind];
     for (const p of this.visitors) {
@@ -653,7 +872,7 @@ export const EventLife = {
       else { p.anim = 'idle'; p.animT += dt; }
     }
     if (K.tick(this, e, dt)) this.endEvent();
-    else if (e.t > K.limit) { e.timedOut = true; this.endEvent(); }
+    else if (e.t > (e.limit ?? K.limit)) { e.timedOut = true; this.endEvent(); }
   },
 
   endEvent() {
@@ -671,11 +890,32 @@ export const EventLife = {
     this.nextEventT = this.t + this.eventGap();
   },
 
-  // Today's wedding feast is still to come or under way. No event starts then, and one still running when the feast
-  // begins ends there (updateEvent), so nobody an event pulled misses the feast.
-  feastAhead() {
-    const w = this.wedding;
-    return !!w && w.day === this.dayIndex() && this.dayFrac() < WEDDING[1];
+  // Today's wedding feast or funeral, still to come or under way: { cut, from }, else null. No event starts then, and
+  // one still running when it begins ends there (updateEvent), so nobody an event pulled misses it.
+  gathering() {
+    const d = this.dayIndex(), f = this.dayFrac(), w = this.wedding, fu = this.funeral;
+    if (w && w.day === d && f < WEDDING[1]) return { cut: 'wedding', from: WEDDING[0] };
+    if (fu && fu.day === d && f < FUNERAL[1]) return { cut: 'funeral', from: FUNERAL[0] };
+    return null;
+  },
+
+  // Called by onComplete for a building mended after a fire: true after a repair (nothing new comes with it), false
+  // for a ruin rebuilt (it completes as new); its residents move back in, unless they have a family house of their own.
+  fireMended(b) {
+    const was = b.fire;
+    b.fire = null;
+    if (was === 'repair') { this.addLog(`The ${b.label.toLowerCase()} is repaired.`); return true; }
+    b.rev = (b.rev || 0) + 1; // drawn anew, no longer charred
+    for (const id of b.evicted || []) {
+      const v = this.villager(id);
+      if (!v || v.home === b.id || (v.familyHome && v.familyHome !== b.id) || b.occupants.length >= this.capOf(b)) continue;
+      const old = this.byId(v.home);
+      if (old) old.occupants = old.occupants.filter((o) => o !== id);
+      b.occupants.push(id);
+      v.home = b.id;
+    }
+    b.evicted = null;
+    return false;
   },
 
   // Into the event; planTask asks eventTask what he does there. soft (an audience): one at a job finishes it first,
