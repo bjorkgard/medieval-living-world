@@ -598,7 +598,7 @@ function robbed(seed = 42) {
   const p = sim.findPlot('bakery');
   const shop = sim.addBuilding('bakery', p.x, p.z, p.rot, 5);
   shop.stock = 10;
-  at(sim, 1, 0.66);
+  at(sim, 1, 0.42);
   for (const v of sim.villagers) v.shopDay = sim.dayIndex(); // nobody buys at the counter this evening (nor at night)
   return { sim, shop };
 }
@@ -725,4 +725,74 @@ test('events: a lost child whose search is cut off by a funeral walks home', () 
   let d = Infinity;
   for (let i = 0; i < 900; i++) { sim.update(0.1); d = Math.min(d, Math.hypot(kid.x - e.home[0], kid.z - e.home[1])); }
   assert.ok(d < 3, `child got within ${d.toFixed(1)} m of home`);
+});
+
+// ---------------------------------------------------------------- phase 04 rework: the robber by night, small fixes
+// The robbed village at noon; the robber starts at the first moment his kind allows (as the scheduler would).
+function robberStarts(seed) {
+  const { sim, shop } = robbed(seed);
+  at(sim, 1, 0.3);
+  for (const v of sim.villagers) v.shopDay = sim.dayIndex();
+  for (let i = 0; i < DAY / 0.1 && !sim.startEvent('robber'); i++) sim.update(0.1);
+  assert.equal(sim.event?.kind, 'robber', `seed ${seed}: no robber all day`);
+  return { sim, shop, e: sim.event };
+}
+const dark = (f) => f > 0.74 || f < 0.23; // dusk (torches lit) or night
+
+test('events: the robber steals at dusk or night and is caught and put in the stocks before dawn, on several seeds', () => {
+  for (const seed of [42, 1, 5, 7, 11, 2024]) {
+    const { sim, e } = robberStarts(seed);
+    const when = {};
+    play(sim, 'robber', () => {
+      if (e.loot && when.steal === undefined) when.steal = sim.dayFrac();
+      if (e.catcher && when.catch === undefined) when.catch = sim.dayFrac();
+      if (e.phase === 'stocks' && when.lock === undefined) when.lock = sim.dayFrac();
+    });
+    const at3 = JSON.stringify(when, (k, f) => (typeof f === 'number' ? +f.toFixed(3) : f));
+    assert.ok(when.steal !== undefined && dark(when.steal), `seed ${seed}: theft not in the dark ${at3}`);
+    assert.ok(when.catch !== undefined && sim.isNight.call({ dayFrac: () => when.catch }), `seed ${seed}: caught outside the night ${at3}`);
+    assert.ok(when.lock !== undefined && sim.isNight.call({ dayFrac: () => when.lock }), `seed ${seed}: locked in the stocks outside the night ${at3}`);
+  }
+});
+
+test('events: a robber whose walk to the door fails part-way goes on to the door; he does not wait out his lurk again', () => {
+  const { sim, e } = robberStarts(42);
+  const p = sim.visitors[0];
+  while (sim.event === e && !(p.anim === 'walk' && !e.loot)) sim.update(0.1);
+  for (let i = 0; i < 20; i++) sim.update(0.1); // well on his way
+  assert.ok(p.anim === 'walk' && !e.loot, `not walking to the door: ${p.anim} ${e.phase}`);
+  p.task = null; p.wait = 1.5; // what updateVisitor does on a failed walk
+  let knelt = false;
+  while (sim.event === e && !e.loot) { sim.update(0.1); if (p.anim === 'kneel' && e.phase !== 'steal') knelt = true; }
+  assert.ok(!knelt, 'he crouched to lurk again');
+  assert.ok(e.loot && dark(sim.dayFrac()) && sim.dayFrac() < 0.9, `theft at ${sim.dayFrac().toFixed(3)}, not at nightfall`);
+});
+
+test('events: a robber cut off by a wedding or a funeral before he steals is not put in the stocks; he slinks back into the forest', () => {
+  for (const cut of ['wedding', 'funeral']) {
+    const { sim, e, shop } = robberStarts(42);
+    sim[cut] = cut === 'wedding' ? { a: sim.villagers[0].id, b: sim.villagers[1].id, day: sim.dayIndex() } : { day: sim.dayIndex(), at: [sim.site.x + 6, sim.site.z + 6], guests: new Set() };
+    while (sim.event === e) sim.update(0.1);
+    assert.equal(e.cut, cut);
+    assert.equal(e.loot, null, 'he stole before the cut');
+    assert.equal(shop.stock, 10);
+    assert.ok(!sim.pillory || sim.pillory.phase !== 'locked', `${cut}: robber locked in the stocks without a theft`);
+    const robber = sim.pillory?.p;
+    for (let i = 0; i < DAY / 0.1 && sim.pillory; i++) { sim.update(0.1); assert.ok(sim.pillory?.phase !== 'locked'); }
+    assert.equal(sim.pillory, null, 'robber still about');
+    if (robber) assert.ok(Math.hypot(robber.x - e.lair[0], robber.z - e.lair[1]) < 2, 'robber did not reach the forest');
+    assert.deepEqual(stuck(sim), []);
+    sim[cut] = null;
+  }
+});
+
+test('events: Robin Hood with the trade stores full gives food only and says so', () => {
+  const sim = village();
+  at(sim, 1, 0.25);
+  for (const k of ['grain', 'hides', 'cloth']) sim.res[k] = 12;
+  assert.ok(sim.startEvent('robin'));
+  const e = sim.event;
+  while (sim.event === e && e.phase === 'in') sim.update(0.1);
+  const msg = sim.log.map((l) => l.msg).find((m) => m.startsWith('Robin Hood gives'));
+  assert.equal(msg, `Robin Hood gives the village ${e.gifts.food} food. A feast!`);
 });

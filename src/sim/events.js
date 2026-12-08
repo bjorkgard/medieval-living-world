@@ -99,7 +99,7 @@ function chase(sim, e, dt) {
       if (Math.hypot(a.x - v.x, a.z - v.z) < DIVE_R) { e.dives++; e.fell.set(v.id, e.t); e.jink = 0; abortTask(sim, v); } // a dive, and it slips away
       else if (Math.hypot(a.x - g.x, a.z - g.z) > 3) abortTask(sim, v); // it has dashed off: after it again
     }
-    if (e.t - e.phaseT > CHASE_T) { a.moving = false; sim.setPhase(e, 'corner', true); }
+    if (e.t - e.phaseT > (e.chaseT ?? CHASE_T)) { a.moving = false; sim.setPhase(e, 'corner', true); }
   } else if (e.phase === 'corner') {
     a.moving = false;
     if (e.catcher) sim.setPhase(e, 'lead', true);
@@ -730,15 +730,15 @@ const KINDS = {
     log: [(e) => `Fire! The ${e.label} is burning. Everyone runs for buckets.`, (e) => (e.outcome === 'lost' ? `The ${e.label} has burnt down. It must be built again.` : `The fire at the ${e.label} is out. It needs a new roof.`)],
   },
 
-  // At dusk a hooded robber crouches at the forest edge until it is dark enough, sneaks to a shop counter (or the
-  // food store) and grabs a sack. Seen, he
-  // runs; villagers (woken if need be) chase him with torches like a runaway animal, catch him and take the goods
-  // back, and lead him to the stocks in the centre. The event ends there; he stays in the stocks for 2-3 days
+  // In the afternoon a hooded robber crouches at the forest edge until it is late enough to reach a shop counter (or
+  // the food store) at nightfall, sneaks there and grabs a sack. Seen, he runs; villagers (woken if need be) chase
+  // him with torches round the village square like a runaway animal, catch him and take the goods back, and lead him
+  // to the stocks in the centre, all before dawn. The event ends there; he stays in the stocks for 2-3 days
   // (sim.pillory), passers-by throw mud at him, then he is let go and slinks back into the forest.
   robber: {
     limit: DAY * 1.2,
     view: { dist: 20, pitch: 0.5 },
-    hours: [0.62, 0.7], // he waits in the trees for the dark: a night is shorter than the chase, so it starts at once
+    hours: [0.4, 0.6], // early enough for the walk from the trees: he waits there for his hour (e.leave)
     ok: (sim) => !sim.pillory,
     start(sim, e) {
       const shops = ['butcher', 'bakery'].map((m) => sim.complete(m)).filter((b) => b && b.stock >= 1);
@@ -751,12 +751,19 @@ const KINDS = {
       const path = sim.findPath(...lair, dx, dz);
       let len = 0;
       for (let i = 1; i < path.length; i++) len += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
-      const lurk = Math.max(0, (ROB_AT - sim.dayFrac()) * DAY - len / ROB_SNEAK); // at the door when it is dark
-      Object.assign(e, { target: target.id, door: [dx, dz], lair, stocks, lurk, x: p.x, z: p.z, beast: p, cx: dx, cz: dz, act: null, jink: 0, dives: 0, fell: new Map(), catcher: 0, loot: null, phase: 'sneak' });
+      const leave = ROB_AT - len / ROB_SNEAK / DAY; // off from the trees then: at the door at nightfall
+      if (leave < sim.dayFrac()) return false; // too far to be there by dark
+      // the chase runs round the stocks, so the walk there after the catch is short and all of it fits in one night
+      Object.assign(e, { target: target.id, door: [dx, dz], lair, stocks, leave, x: p.x, z: p.z, beast: p, cx: stocks[0], cz: stocks[1], chaseT: ROB_CHASE, act: null, jink: 0, dives: 0, fell: new Map(), catcher: 0, loot: null, phase: 'lurk' });
       e.back = () => [go(stocks[0] + 1, stocks[1]), doit(() => { e.home = true; })]; // led to the stocks
     },
     tick(sim, e, dt) {
       const p = e.beast;
+      if (e.phase === 'lurk') { // by the clock, so a walk that fails later never hands him the wait again
+        e.x = p.x; e.z = p.z;
+        if (sim.dayFrac() >= e.leave) { sim.setPhase(e, 'sneak'); p.task = null; }
+        return false;
+      }
       if (e.phase === 'sneak' || e.phase === 'steal') {
         e.x = p.x; e.z = p.z;
         if (!allAt(sim, e)) return false;
@@ -775,7 +782,8 @@ const KINDS = {
       return false;
     },
     visit(sim, p, e) {
-      if (e.phase === 'sneak') return task([work(e.lurk, 'kneel', null, e.door), go(...e.door), arrive(p, e)]);
+      if (e.phase === 'lurk') return task([work(1, 'kneel', null, e.door)]);
+      if (e.phase === 'sneak') return task([go(...e.door), arrive(p, e)]);
       if (e.phase === 'steal') return task([work(STEAL_T, 'kneel', null, e.door), doit(() => steal(sim, e)), arrive(p, e)]);
       return null; // the chase moves him
     },
@@ -784,8 +792,12 @@ const KINDS = {
       if (t && (sim.isNight() || sim.dayFrac() > 0.74)) t.actions.unshift(doit(() => { v.tool = 'torch'; }));
       return t;
     },
-    // cut off early (the time limit): he is caught all the same, the goods go back and he goes in the stocks
-    end(sim, e) { if (sim.pillory?.id !== e.id) { giveBack(sim, e); lock(sim, e); } },
+    // cut off early: after the theft (the time limit, a wedding) he is caught all the same, the goods go back and he
+    // goes in the stocks; before it he has done nothing and slinks back into the forest
+    end(sim, e) {
+      if (sim.pillory?.id === e.id) return;
+      if (e.loot) { giveBack(sim, e); lock(sim, e); } else slink(sim, e);
+    },
     log: ['A hooded figure creeps out of the forest towards the village...', 'The robber is locked in the stocks in the centre.'],
   },
 
@@ -821,7 +833,8 @@ const KINDS = {
           sim.res[k] += e.gifts[k];
         }
         const given = Object.entries(e.gifts).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`);
-        sim.addLog(`Robin Hood gives the village ${given.slice(0, -1).join(', ')} and ${given.at(-1)}. A feast!`);
+        const list = given.length > 1 ? `${given.slice(0, -1).join(', ')} and ${given.at(-1)}` : given[0];
+        sim.addLog(`Robin Hood gives the village ${list}. A feast!`);
         sim.setPhase(e, 'feast');
         const c = centre(sim);
         for (const v of sim.villagers) if (free(sim, v) && !v.ev && Math.hypot(v.x - c.x, v.z - c.z) < FEAST_R) sim.pullIn(v, e, true); // jobs finished first
@@ -867,7 +880,7 @@ const MONK_SPEED = 2, ROUTE_BEND = 1.4, PILGRIM_SLACK = 20; // paths run ~1.4x t
 const LOST_R = [35, 75], LOST_FOREST = 0.2, ALARM_T = 6, SEARCHERS = 8, FIND_R = 9, SEARCH_T = DAY * 0.8, REUNION_T = 5;
 const FIRE_START = 0.3, FIRE_GROW = 0.01, FIRE_MAX = 1.5, RAIN_DOUSE = 0.03, BURN_LIMIT = DAY * 1.1, FIRE_SPOT = 3, AFTER_T = 5;
 const LINE_MAX = 12, LINE_GAP = 2.5, LINE_T = 25, BUCKET_T = 0.8, BUCKET_M = 0.3, BUCKET_HIT = 0.05;
-const ROB_R = [20, 50], ROB_AT = 0.8, ROB_SNEAK = 1.8, ROB_RUN = 3, STEAL_T = 3, ROB_SHOP = 4, ROB_STORE = 6, STOCKS_SHOW = 8;
+const ROB_R = [20, 50], ROB_AT = 0.8, ROB_SNEAK = 1.8, ROB_RUN = 3, ROB_CHASE = 8, STEAL_T = 3, ROB_SHOP = 4, ROB_STORE = 6, STOCKS_SHOW = 8;
 const STOCKS_T = [DAY * 2, DAY * 3], MUD_R = 16, MUD_GAP = [4, 12], MUD_DIRT = 0.07, STOCKS_LOOK = 20;
 const BAND = [4, 6], BAND_R = [25, 70], BAND_SPEED = 2.4, FEAST_T = DAY * 0.25, FEAST_R = 90;
 const GIFTS = { food: 40, grain: 6, hides: 4, cloth: 3 }; // what Robin's sacks hold
@@ -951,6 +964,12 @@ function lock(sim, e) {
   sim.visitors = sim.visitors.filter((o) => o !== p);
   Object.assign(p, { x, z, task: null, wait: 0, load: null, anim: 'stocks', heading: Math.atan2(c.x - x, c.z - z) });
   sim.pillory = { id: e.id, p, x, z, rot: p.heading, lair: e.lair, until: sim.t + STOCKS_T[0] + sim.erng() * (STOCKS_T[1] - STOCKS_T[0]), dirt: 0, hits: 0, throws: [], mudT: sim.t + MUD_GAP[1], look: 0, phase: 'locked' };
+}
+// Cut off before the theft: no stocks, he just walks back to the trees (sim.pillory with no stocks up).
+function slink(sim, e) {
+  const p = e.beast;
+  Object.assign(p, { speed: ROB_SNEAK, load: null, wait: 0, task: task([go(...e.lair)]) });
+  sim.pillory = { id: e.id, p, lair: e.lair, phase: 'free', look: 0 };
 }
 // Who may stop to throw mud: out and about, not in an event, not mid-job (the soft-pull rule), not a baby.
 const passer = (sim, v) => free(sim, v) && !v.ev && !v.task?.onAbort && !v.carry && !v.mount && !v.inBoat && !v.task?.mud;
@@ -1040,7 +1059,7 @@ export const EventLife = {
     this.event = null;
     this.lastEvent = null;
     this.visitors = [];
-    this.pillory = null; // a caught robber in the stocks (outlives his event)
+    this.pillory = null; // a caught robber in the stocks, then on his way out (outlives his event)
     this.eventKind = null; // chosen, waiting for its hours
     this.nextEventT = this.t + this.eventGap();
   },
