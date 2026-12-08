@@ -181,7 +181,7 @@ export class TerrainView {
         const inside = Math.abs(x) < HALF && Math.abs(z) < HALF;
         pos[k * 3] = x; pos[k * 3 + 2] = z;
         const far = Math.max(Math.abs(x), Math.abs(z));
-        pos[k * 3 + 1] = inside ? -30 : T.baseHeight(x, z) * (1 + Math.max(0, far - 400) / 600);
+        pos[k * 3 + 1] = inside ? -30 : T.baseHeight(x, z) * (1 + Math.max(0, far - HALF - 144) / 600);
         forest[k] = T.forestAt(x, z) + 0.1;
       }
     const idx = [];

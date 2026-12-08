@@ -17,6 +17,7 @@ export const CREW_MAX = 10; // builders working one building at once
 const RIDE_DIST = 60, RIDE_SPEED = 2.2, LEISURE = [0.45, 0.7], LEISURE_P = 0.05;
 // Behind an ox the plough turns two rows per pass at PLOW_SPEED (by hand: one row at 0.85).
 const PLOW_SPEED = 1.1, OX_ROWS = 2;
+const SETTLER_WEAR = 5; // a founding party, with its bundles and beasts, wears its way into a path at once
 
 export function updateVillager(sim, v, dt) {
   v.animT += dt;
@@ -106,7 +107,7 @@ function moveAlong(sim, v, dt, speedMul = 1) {
     }
   }
   const nk = sim.terrain.cellOf(v.x, v.z);
-  if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk); }
+  if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk, v.settle ? SETTLER_WEAR : 1); }
   if (v.mount?.out in AHEAD) lead(v, v.mount); // a tethered horse stays put
   return v.pi >= p.length;
 }
@@ -197,6 +198,7 @@ export function runAction(sim, v, a, dt) {
 
 // ---------------------------------------------------------------- planners
 function planTask(sim, v) {
+  if (v.settle) return settleTask(sim, v);
   if (v.arriving) {
     v.arriving = false;
     const c = sim.center;
@@ -233,6 +235,15 @@ function planTask(sim, v) {
   if (ownTask) return ownTask;
   const f = JOBS[v.job] || idleTask;
   return f(sim, v) || (sim.res.food < sim.villagers.length * 6 && v.job !== 'hunter' && hunterTask(sim, v)) || idleTask(sim, v);
+}
+
+// On the way to found a village, by day and night; at the site, wait for the rest (World.settleParties).
+function settleTask(sim, v) {
+  const p = sim.world.parties.find((x) => x.id === v.settle);
+  if (!p) { v.settle = 0; return null; }
+  v.visible = true;
+  if (p.arrived.has(v.id)) return task([work(2, 'idle')]);
+  return task([go(p.site.x + (sim.rng() - 0.5) * 5, p.site.z + (sim.rng() - 0.5) * 5), doit(() => { p.arrived.add(v.id); })]);
 }
 
 function homeDoor(sim, h) { return h.type === 'tent' ? sim.toWorld(h, 0, h.d / 2 + 0.8) : sim.doorOf(h); }

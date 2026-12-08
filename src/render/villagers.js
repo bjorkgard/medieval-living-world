@@ -724,7 +724,7 @@ class VillageFolk {
     }
     for (const [id, f] of this.figs) if (!seen.has(id)) { this.dropFigure(f); this.figs.delete(id); }
 
-    for (const d of sim.deer) {
+    for (const d of sim === sim.world.villages[0] ? sim.deer : []) { // the deer are the world's: the first village's view draws them
       let r = this.deer.get(d.id);
       if (!r) { r = makeDeer(d); this.scene.add(r.root); this.deer.set(d.id, r); }
       r.root.visible = d.state !== 'gone' && sim.villagers.length >= 0;

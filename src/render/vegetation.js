@@ -3,12 +3,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TREE_PINE, TREE_BIRCH, TREE_OAK } from '../world/worldgen.js';
-import { HALF, N } from '../world/terrain.js';
+import { HALF, N, SIZE } from '../world/terrain.js';
 import { mulberry32, hash2 } from '../core/rng.js';
 import { patch, depthFor, G } from './env.js';
 
 const CH = 128; // chunk size (m)
-const CN = 512 / CH;
+const CN = SIZE / CH;
+const AREA = (SIZE / 512) ** 2; // rocks, bushes and flowers keep their density per m² from the 512 m map
 
 function colorize(geo, fn) {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -250,8 +251,8 @@ export class VegetationView {
     const list = [];
     const T = this.sim.terrain;
     for (const q of this.sim.quarries) for (const r of q.rocks) list.push([r.x, r.z, r.s, r.rot, r.tilt]);
-    for (let i = 0; i < 900; i++) {
-      const x = (rng() - 0.5) * 500, z = (rng() - 0.5) * 500;
+    for (let i = 0; i < 900 * AREA; i++) {
+      const x = (rng() - 0.5) * (SIZE - 12), z = (rng() - 0.5) * (SIZE - 12);
       const k = T.cellOf(x, z);
       if (k < 0 || T.water[k] || T.cellH[k] < 0.4) continue;
       if (rng() > 0.25 + T.slope[k] * 0.5) continue;
@@ -281,8 +282,8 @@ export class VegetationView {
     const geo = mergeGeometries(blobs);
     const mat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), { wind: 0.04, autumn: ['#b04a1a', '#c89028'], spring: true, snow: true, snowMin: '0.3' });
     const T = this.sim.terrain, list = [];
-    for (let i = 0; i < 9000 && list.length < 2600; i++) {
-      const x = (rng() - 0.5) * 506, z = (rng() - 0.5) * 506;
+    for (let i = 0; i < 9000 * AREA && list.length < 2600 * AREA; i++) {
+      const x = (rng() - 0.5) * (SIZE - 6), z = (rng() - 0.5) * (SIZE - 6);
       const k = T.cellOf(x, z);
       if (k < 0 || T.water[k] || T.cellH[k] < 0.8 || T.slope[k] > 1.4) continue;
       const f = T.forest[k];
@@ -306,8 +307,8 @@ export class VegetationView {
     };
     const T = this.sim.terrain, list = [];
     const palette = [[1, 0.85, 0.2], [1, 1, 0.95], [0.75, 0.4, 0.9], [0.95, 0.25, 0.2], [0.35, 0.5, 1]];
-    for (let i = 0; i < 40000 && list.length < 9000; i++) {
-      const cx = (rng() - 0.5) * 500, cz = (rng() - 0.5) * 500;
+    for (let i = 0; i < 40000 * AREA && list.length < 9000 * AREA; i++) {
+      const cx = (rng() - 0.5) * (SIZE - 12), cz = (rng() - 0.5) * (SIZE - 12);
       const k = T.cellOf(cx, cz);
       if (k < 0 || T.water[k] || T.cellH[k] < 1 || T.forest[k] > -0.03 || T.slope[k] > 1) continue;
       const col = palette[Math.floor(rng() * palette.length)];
@@ -412,12 +413,12 @@ export class VegetationView {
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const T = this.sim.terrain, list = [];
     for (let i = 0; i < 60000 && list.length < 16000; i++) {
-      const x = (rng() - 0.5) * 1700, z = (rng() - 0.5) * 1700;
+      const x = (rng() - 0.5) * (SIZE + 1200), z = (rng() - 0.5) * (SIZE + 1200); // a 600 m band round the map
       if (Math.abs(x) < HALF && Math.abs(z) < HALF) continue;
       const f = T.forestAt(x, z) + 0.1;
       if (f < 0.08) continue;
       const far = Math.max(Math.abs(x), Math.abs(z));
-      const h = T.baseHeight(x, z) * (1 + Math.max(0, far - 400) / 600);
+      const h = T.baseHeight(x, z) * (1 + Math.max(0, far - HALF - 144) / 600);
       if (h < 1.2) continue;
       list.push([x, z, h, 0.8 + rng() * 0.6]);
     }

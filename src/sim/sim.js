@@ -1,15 +1,15 @@
 // Agent-based village simulation. Pure JS (no three.js) so it runs headless in tests.
-import { mulberry32, clamp, pick } from '../core/rng.js';
-import { generateWorld, bucketOf, BUCKET, BN } from '../world/worldgen.js';
+import { mulberry32, hash2, clamp, pick } from '../core/rng.js';
+import { generateWorld, pickSite, pickEntry, bucketOf, BUCKET, BN } from '../world/worldgen.js';
 import { N, CELL, HALF, WATER_DEEP, WATER_RIVER } from '../world/terrain.js';
 import { Roads, ROAD_WEAR } from './roads.js';
 import { Pathfinder } from './pathfind.js';
 import {
   DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F, PRODUCER,
-  AGE, MAX_POP, HERDS, YIELD, OXEN, stageOf,
+  AGE, MAX_POP, HERDS, YIELD, OXEN, VILLAGE_NAMES, stageOf,
 } from './defs.js';
 import { updateVillager, abortTask } from './villagers.js';
-import { initAnimals, updateAnimals, spawnStock } from './animals.js';
+import { initAnimals, initDeer, updateDeer, updateAnimals, spawnStock } from './animals.js';
 import { FamilyLife } from './family.js';
 import { EventLife } from './events.js';
 
@@ -20,10 +20,20 @@ const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
 const BUILD_PACE = 20;
 const ROAD_SHY = 0.1; // each child or wife in the village makes a road arrival this much rarer
 const FEED_FIRST_POP = 10; // workers before a hungry village puts food jobs ahead of building
+const FOUND_POP = Math.ceil(MAX_POP * 0.9); // villagers before a village sends settlers out to found another
+const MAX_VILLAGES = 4;
+const FOUND_DIST = 350; // metres from every village centre to a new village's site
+const KEEP_POP = 2; // villagers a village keeps when settlers leave
+// what settlers take from their village's store: food till the first hunt, planks for the sawpit's own (it cannot
+// finish without one, and a new camp has no other way to planks)
+const KIT = { food: 40, tools: 2, planks: 6 };
+const BRIDGE_R = 200; // a village bridges river crossings this near its centre (and nearer it than any other village)
 
 export function createSimulation(seed) {
   return new World(seed);
 }
+
+const listNames = (vs) => (vs.length > 1 ? `${vs.slice(0, -1).map((v) => v.name).join(', ')} and ${vs[vs.length - 1].name}` : vs[0].name);
 
 // The map and what every village shares: time, terrain, trees, weather, the cell grids, the road net and the ids.
 // site and entry are where worldgen put the first camp and its road.
@@ -49,17 +59,64 @@ export class World {
     this.weather = { kind: 'clear', cloud: 0.25, precip: 0, target: { cloud: 0.25, precip: 0 }, timer: DAY * 0.8 };
     this.wind = 0.4;
     this.harsh = false;
-    // the first village draws from the world's own stream, so a seed plays out as it did before villages were split out
-    this.villages = [new Village(this, { seed, rng: this.rng, site: this.site, entry: this.entry })];
+    this.lastDay = this.dayIndex();
+    this.lastSeason = this.seasonIndex();
+    this.parties = []; // settlers on their way to found a village: { id, from, members, site, name, res, arrived }
+    // village names in a seeded order, so each village's is its own and the same seed names them alike
+    const nrng = mulberry32(seed ^ 0x6c8e9cf5);
+    this.names = VILLAGE_NAMES.map((n) => [nrng(), n]).sort((a, b) => a[0] - b[0]).map(([, n]) => n);
+    // the first village draws from the world's own stream (weather and its rolls interleave on it)
+    this.villages = [new Village(this, { index: 0, name: this.names[0], seed, rng: this.rng, site: this.site, entry: this.entry })];
+    initDeer(this);
   }
 
-  // Village plans and calendar turns, then the weather, then everything that moves: the order the rng is drawn in.
+  // World day and season turns, village plans and calendar turns, then the weather, then everything that moves:
+  // the order the rng is drawn in. Founding parties that have all arrived make camp last.
   update(dt) {
     this.t += dt;
+    const day = this.dayIndex();
+    if (day !== this.lastDay) { this.lastDay = day; this.roads.decay(); }
+    const s = this.seasonIndex();
+    if (s !== this.lastSeason) { this.lastSeason = s; this.newSeason(s); }
     for (const v of this.villages) v.plan(dt);
     this.updateWeather(dt);
     this.updateTrees(dt);
+    updateDeer(this, dt);
     for (const v of this.villages) v.step(dt);
+    this.settleParties();
+  }
+
+  // Once per world season: whether the winter is a harsh one (weather, snow and every village's food read it).
+  newSeason(s) {
+    this.harsh = s === 3 && this.rng() < 0.3;
+  }
+
+  // Forces a founding now (dev hook, tests): settlers leave the largest village. The party, or null.
+  found(from = this.villages.reduce((a, b) => (b.villagers.length > a.villagers.length ? b : a))) {
+    if (this.villages.length + this.parties.length >= MAX_VILLAGES) return null;
+    return from.sendSettlers();
+  }
+
+  // A party whose members have all reached the site becomes a new village round them, with its own seed and rng.
+  settleParties() {
+    for (const p of [...this.parties]) {
+      const members = p.from.villagers.filter((v) => v.settle === p.id);
+      if (members.some((v) => !p.arrived.has(v.id))) continue;
+      this.parties.splice(this.parties.indexOf(p), 1);
+      if (!members.length) continue; // none lived to get there
+      for (const v of members) {
+        p.from.villagers.splice(p.from.villagers.indexOf(v), 1);
+        p.from.usedNames.delete(v.name);
+        Object.assign(v, { settle: 0, task: null, wait: 0, job: 'settler' });
+      }
+      const index = this.villages.length;
+      const site = { ...p.site, y: this.terrain.heightAt(p.site.x, p.site.z) };
+      this.villages.push(new Village(this, {
+        index, name: p.name, seed: (this.seed ^ (hash2(index, 0, 0x5eed) * 2 ** 32)) >>> 0, site,
+        entry: pickEntry(this.terrain, site, true), settlers: members, res: p.res,
+      }));
+      p.from.addLog(`${listNames(members)} have founded ${p.name}.`, true);
+    }
   }
 
   // Where the camera should look: the first village with something on.
@@ -71,7 +128,7 @@ export class World {
     return null;
   }
 
-  snapshot() { return this.villages[0].snapshot(); }
+  snapshot() { return { ...this.villages[0].snapshot(), villages: this.villages.map((v) => ({ name: v.name, population: v.villagers.length })) }; }
 
   // ---------- calendar ----------
   dayIndex() { return Math.floor(this.t / DAY); }
@@ -190,7 +247,7 @@ export class World {
     return [-gx / L, -gz / L];
   }
 
-  // harsh: a harsh winter, rolled by a village's onSeason
+  // harsh: a harsh winter, rolled by newSeason
   updateWeather(dt) {
     const w = this.weather;
     w.timer -= dt;
@@ -216,15 +273,19 @@ export class World {
 
 // One settlement: its people, buildings, stores, plans and happenings. The world's shared state and helpers read as
 // its own (SHARED and the forwarding below), so village code keeps writing this.terrain, this.occ, this.t, this.findPath.
+// A founded village (index > 0) starts from its settlers and what they carried (res), with an rng of its own.
 export class Village {
-  constructor(world, { seed, rng, site, entry }) {
+  constructor(world, { index, name, seed, rng = mulberry32(seed), site, entry, settlers = null, res = null }) {
     this.world = world;
+    this.index = index;
+    this.name = name;
     this.seed = seed;
     this.rng = rng;
     this.frng = mulberry32(seed ^ 0x5f3759df); // family life rolls its own dice, so weddings and births do not reshuffle the rest
     this.site = site;
     this.entry = entry;
     this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0, honey: 0 };
+    if (res) for (const k in this.res) this.res[k] = res[k] || 0;
     this.sales = 0; // food moved from shop counters into the store by villagers' errands
     this.made = {}; // livestock products so far: eggs, milk, honey, and each slaughter's cut and hides
     this.buildings = [];
@@ -245,11 +306,13 @@ export class Village {
     this.lastSeason = this.seasonIndex();
     this.lastYear = this.year();
     this.popMilestone = 0;
+    this.foundedT = -Infinity; // when settlers last left to found a village
     this.usedNames = new Set();
-    this.setupCamp();
+    this.setupCamp(settlers);
     initAnimals(this);
     this.initEvents();
-    this.addLog(`Year ${START_YEAR}. Two settlers make camp by the water.`, true);
+    if (settlers) this.addLog(`Year ${this.year()}. ${listNames(settlers)} make camp by the water.`, true);
+    else this.addLog(`Year ${START_YEAR}. Two settlers make camp by the water.`, true);
   }
 
   // ---------- buildings ----------
@@ -391,7 +454,7 @@ export class Village {
     const tent = this.buildings.find((b) => b.type === 'tent');
     for (const v of this.villagers) {
       const h = this.byId(v.home);
-      if (h && h.type !== 'tent') continue;
+      if ((h && h.type !== 'tent') || v.settle) continue; // settlers on their way have left their homes
       const free = homes.find((x) => x.occupants.length < this.capOf(x));
       if (!free) continue;
       if (h) h.occupants = h.occupants.filter((id) => id !== v.id);
@@ -532,7 +595,8 @@ export class Village {
     return n;
   }
 
-  setupCamp() {
+  // settlers: the founding party, who move into the tent; else two new settlers come with it.
+  setupCamp(settlers) {
     const s = this.site;
     const g = this.waterGrad(s.x, s.z);
     const face = Math.atan2(g[0], g[1]);
@@ -542,7 +606,13 @@ export class Village {
     const tent = this.addBuilding('tent', s.x + side[0] * 6 - g[0] * 2, s.z + side[1] * 6 - g[1] * 2, face + Math.PI * 0.85, 5);
     this.stockpile = this.addBuilding('stockpile', s.x - side[0] * 8 - g[0] * 3, s.z - side[1] * 8 - g[1] * 3, face + Math.PI, 5);
     this.campfire.y = this.terrain.heightAt(s.x, s.z);
-    for (let i = 0; i < 2; i++) {
+    for (const v of settlers || []) {
+      this.villagers.push(v);
+      this.usedNames.add(v.name);
+      v.home = tent.id;
+      tent.occupants.push(v.id);
+    }
+    for (let i = 0; i < (settlers ? 0 : 2); i++) {
       const v = this.spawnVillager(s.x + (i ? 1.5 : -1.5), s.z + 1.2, i === 1);
       v.home = tent.id;
       tent.occupants.push(v.id);
@@ -649,13 +719,20 @@ export class Village {
     if (this.buildings.some((b) => b.type === 'bridge' && b.stage < 5)) return;
     const T = this.terrain;
     let bk = -1, bw = 6;
-    for (let k = 0; k < NN; k++) {
-      if (T.water[k] !== WATER_RIVER || this.bridgeH[k] === this.bridgeH[k]) continue;
-      if (this.roads.wear[k] > bw) { bw = this.roads.wear[k]; bk = k; }
-    }
+    const near = (k) => {
+      const [x, z] = T.cellCenter(k), d = Math.hypot(x - this.center.x, z - this.center.z);
+      return d < BRIDGE_R && this.world.villages.every((v) => Math.hypot(x - v.center.x, z - v.center.z) >= d);
+    };
+    const { x: cx, z: cz } = this.center; // only the cells within BRIDGE_R are scanned
+    const lo = (u) => clamp(Math.floor((u - BRIDGE_R + HALF) / CELL), 0, N - 1), hi = (u) => clamp(Math.floor((u + BRIDGE_R + HALF) / CELL), 0, N - 1);
+    for (let j = lo(cz); j <= hi(cz); j++)
+      for (let k = j * N + lo(cx); k <= j * N + hi(cx); k++) {
+        if (T.water[k] !== WATER_RIVER || this.bridgeH[k] === this.bridgeH[k]) continue;
+        if (this.roads.wear[k] > bw && near(k)) { bw = this.roads.wear[k]; bk = k; }
+      }
     if (bk < 0) return;
     const [x, z] = T.cellCenter(bk);
-    if (this.buildings.some((b) => b.type === 'bridge' && Math.hypot(b.x - x, b.z - z) < 30)) return;
+    if (this.world.villages.some((v) => v.buildings.some((b) => b.type === 'bridge' && Math.hypot(b.x - x, b.z - z) < 30))) return;
     const [dx, dz] = T.riverDirAt(x, z);
     const px = -dz, pz = dx;
     const edge = (sgn) => {
@@ -752,7 +829,7 @@ export class Village {
     // children, teens and elders take no job (their stage name stands in for one); quotas scale with the
     // workforce P, food with every mouth M
     const M = this.villagers.length;
-    const workers = this.villagers.filter((v) => v.age >= AGE.ADULT && v.age < AGE.ELDER);
+    const workers = this.villagers.filter((v) => v.age >= AGE.ADULT && v.age < AGE.ELDER && !v.settle);
     for (const v of this.villagers) if (v.age < AGE.ADULT || v.age >= AGE.ELDER) v.job = stageOf(v.age);
     const P = workers.length;
     const projects = this.buildings.filter((b) => b.stage < 5).length;
@@ -871,12 +948,16 @@ export class Village {
     } else if (this.res.food > P * 1.5) this.hunger = false;
     const canPave = !!this.complete('market') || P >= 22;
     const R = 30 + P * 1.6;
-    this.roads.daily(canPave && this.res.stone > 4, (k) => {
+    if (canPave && this.res.stone > 4) this.roads.pave((k) => {
       const [x, z] = this.terrain.cellCenter(k);
       return Math.hypot(x - this.center.x, z - this.center.z) < R;
     });
     this.arrivals();
     this.familyDaily();
+    const W = this.world;
+    if (P >= FOUND_POP && this.t - this.foundedT >= YEAR && W.villages.length + W.parties.length < MAX_VILLAGES && !this.sendSettlers()) {
+      this.foundedT = this.t - YEAR + SEASON; // no site or no one to send: try again in a season (the site search scans the map)
+    }
     // young stock grows up after a year; livestock breeds in spring, only in a herd with an adult
     for (const a of this.livestock) if (a.young && this.t - a.born >= YEAR) a.young = false;
     if (this.seasonIndex() === 0) for (const b of this.buildings) {
@@ -889,12 +970,11 @@ export class Village {
   onSeason(s) {
     const msgs = ['Spring has come. The ice breaks and the ground thaws.', 'Summer is here.', 'Autumn colours the forest.', 'Winter settles over the village.'];
     this.addLog(msgs[s]);
-    this.harsh = false;
     const P = this.villagers.length;
     const r = this.rng();
     if (s === 1 && P >= 5 && r < 0.55) { this.festival = 1; this.addLog('Midsummer feast! The villagers dance around the maypole.', true); }
     if (s === 2 && this.complete('farm') && r < 0.4) { this.festival = 1; this.addLog('Harvest feast – there will be bread for a long while this year.', true); this.res.food += 10; }
-    if (s === 3 && r < 0.3) { this.harsh = true; this.addLog('A harsh winter – the cold bites and food runs out faster.', true); }
+    if (s === 3 && this.harsh) this.addLog('A harsh winter – the cold bites and food runs out faster.', true); // rolled by the world
     if ((s === 0 || s === 1) && P >= 6 && this.rng() < 0.3) {
       this.res.iron += 3; this.res.tools += 2;
       this.addLog('A travelling merchant trades iron and tools for furs.', true);
@@ -914,7 +994,9 @@ export class Village {
     }
   }
 
+  // Lines of a village other than the first carry its name ("Ashford: ...").
   addLog(msg, toast = false) {
+    if (this.index) msg = `${this.name}: ${msg}`;
     const entry = { t: this.t, year: this.year(), season: SEASONS[this.seasonIndex()], msg };
     this.log.push(entry);
     if (this.log.length > 60) this.log.shift();
@@ -946,6 +1028,67 @@ export class Village {
     this.updateEvent(dt);
   }
 
+  // ---------- founding ----------
+  // A couple with their unmarried children, else two unmarried adults (a man and a woman if there are both), leave
+  // their homes with a little food, tools and planks (KIT) and walk to a far site (World.settleParties makes the camp).
+  // The party, or null when the store cannot spare the kit, no one can go or no site is found.
+  sendSettlers() {
+    if (this.res.food < KIT.food || this.res.planks < KIT.planks) return null;
+    const team = this.pickSettlers();
+    const site = team && this.foundingSite();
+    if (!site) return null;
+    const W = this.world;
+    const take = (k) => { const x = Math.min(KIT[k], Math.floor(this.res[k])); this.res[k] -= x; return x; };
+    const p = {
+      id: this.nextId++, from: this, members: team.map((v) => v.id), site, name: W.names[W.villages.length + W.parties.length],
+      res: { food: take('food'), tools: take('tools'), planks: take('planks') }, arrived: new Set(),
+    };
+    for (const v of team) {
+      abortTask(this, v);
+      const h = this.byId(v.home);
+      if (h) h.occupants = h.occupants.filter((id) => id !== v.id);
+      v.home = 0;
+      v.familyHome = 0;
+      v.settle = p.id;
+    }
+    for (const b of this.buildings) if (b.owners) b.owners = b.owners.filter((id) => !p.members.includes(id));
+    W.parties.push(p);
+    this.foundedT = this.t;
+    this.addLog(`${listNames(team)} set out to found a new village, ${p.name}.`, true);
+    return p;
+  }
+
+  pickSettlers() {
+    const free = (v) => !v.settle && !v.hike && !v.ev && !v.inBoat && !v.pregnant;
+    const adult = (v) => stageOf(v.age) === 'adult' && free(v);
+    for (const m of this.villagers) {
+      const w = !m.female && m.spouse && adult(m) && this.villager(m.spouse);
+      if (!w || !adult(w)) continue;
+      const kids = this.villagers.filter((k) => !k.spouse && free(k) && k.age < AGE.ELDER && (k.parents?.includes(m.id) || k.parents?.includes(w.id)));
+      const team = [m, w, ...kids];
+      if (this.villagers.length - team.length >= KEEP_POP) return team;
+    }
+    const single = this.villagers.filter((v) => adult(v) && !v.spouse);
+    const a = single.find((v) => !v.female) || single[0];
+    const b = single.find((v) => v !== a && v.female !== a.female) || single.find((v) => v !== a);
+    return b && this.villagers.length - 2 >= KEEP_POP ? [a, b] : null;
+  }
+
+  // Best site by worldgen's rules, on land, FOUND_DIST from every village and party site, that the village can walk to.
+  foundingSite() {
+    const W = this.world, tried = [];
+    const ok = (x, z) => W.villages.every((v) => Math.hypot(x - v.center.x, z - v.center.z) >= FOUND_DIST)
+      && W.parties.every((p) => Math.hypot(x - p.site.x, z - p.site.z) >= FOUND_DIST)
+      && tried.every((t) => Math.hypot(x - t.x, z - t.z) >= 60);
+    for (let i = 0; i < 3; i++) {
+      const site = pickSite(this.terrain, this.rng, HALF - 40, ok);
+      if (!site) return null;
+      if (this.findPath(this.center.x, this.center.z, site.x, site.z)) return site;
+      tried.push(site);
+    }
+    return null;
+  }
+
   updateCenter() {
     const m = this.complete('market');
     if (m) { this.center = { x: m.x, z: m.z }; return; }
@@ -970,10 +1113,11 @@ Object.assign(Village.prototype, FamilyLife, EventLife);
 
 // World state a village reads and writes as its own. The cell grids, roads and ids are one for all villages.
 const SHARED = ['t', 'terrain', 'trees', 'buckets', 'quarries', 'roads', 'occ', 'reserved', 'room', 'bridgeH', 'extraCost',
-  'pf', 'noPath', 'nextId', 'dirtyTrees', 'terrainDirty', 'weather', 'wind', 'snow', 'harsh'];
+  'pf', 'noPath', 'nextId', 'dirtyTrees', 'terrainDirty', 'weather', 'wind', 'snow', 'harsh', 'deer'];
 for (const k of SHARED) Object.defineProperty(Village.prototype, k, { get() { return this.world[k]; }, set(x) { this.world[k] = x; } });
-// World methods a village does not have itself run on the world: the calendar, paths, trees, and update (which
-// advances the whole world, so a village handle in tests and dev tools can drive it).
-for (const k of Object.getOwnPropertyNames(World.prototype)) if (!(k in Village.prototype)) Village.prototype[k] = function (...a) { return this.world[k](...a); };
+// World methods a village does not have itself run on the world: the calendar, paths, trees. Not the ones that
+// advance the world or found villages: with several villages a per-village call must never tick the whole world.
+const WORLD_ONLY = new Set(['update', 'newSeason', 'found', 'settleParties', 'updateWeather', 'updateTrees']);
+for (const k of Object.getOwnPropertyNames(World.prototype)) if (!(k in Village.prototype) && !WORLD_ONLY.has(k)) Village.prototype[k] = function (...a) { return this.world[k](...a); };
 
 export { abortTask, ROAD_WEAR };

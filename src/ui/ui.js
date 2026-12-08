@@ -8,15 +8,12 @@ const RES = [
   ['wool', 'Wool', '#ece6d8'], ['cloth', 'Cloth', '#4a6a9a'], ['ale', 'Ale', '#b8862a'], ['honey', 'Honey', '#e0a830'],
 ];
 const WEATHER = { clear: 'clear', cloudy: 'overcast', rain: 'rain', snow: 'snowfall' };
-const NAME_A = ['Oak', 'Ash', 'Birch', 'Elm', 'Thorn', 'Stone', 'Wolf', 'Hawk', 'Fox', 'Mill', 'Brook', 'Ald', 'Bram', 'Cold', 'Hart', 'Wynd', 'West', 'North'];
-const NAME_B = ['by', 'ton', 'ham', 'ford', 'wick', 'stead', 'field', 'bury', 'worth', 'ley', 'dale', 'thorpe', 'mere', 'hurst'];
-const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 export class UI {
   constructor(root, onSpeed) {
     root.innerHTML = `
       <div id="chron" class="panel">
-        <div class="title">Chronicle of ${pick(NAME_A) + pick(NAME_B)}</div>
+        <div class="title" data-k="title"></div>
         <div class="year" data-k="year"></div>
         <div class="season" data-k="season"></div>
         <div class="meta" data-k="meta"></div>
@@ -85,6 +82,7 @@ export class UI {
 
   update(sim) {
     const v = sim.villages[0]; // the village the HUD shows (the first, until one can be picked)
+    this.el('title').textContent = `Chronicle of ${v.name}`;
     const s = sim.seasonIndex();
     this.el('year').textContent = `Year ${sim.year()}`;
     const f = sim.dayFrac();
@@ -94,14 +92,15 @@ export class UI {
     this.el('bar').style.width = `${(((sim.t / YEAR) % 1) * 100).toFixed(1)}%`;
     this.el('pop').textContent = v.villagers.length;
     for (const [k, el] of Object.entries(this.res)) el.textContent = Math.floor(v.res[k]);
-    const last = v.log[v.log.length - 1];
+    // the events of every village (lines of the later ones carry their name), oldest first
+    const log = sim.villages.flatMap((x) => x.log).sort((a, b) => a.t - b.t);
+    const last = log[log.length - 1];
     if (last && last.t !== this.lastLogT) {
       this.lastLogT = last.t;
-      const items = v.log.slice(this.logEl.classList.contains('big') ? 0 : -7).reverse();
+      const items = log.slice(this.logEl.classList.contains('big') ? 0 : -7).reverse();
       this.el('log').innerHTML = items.map((e) => `<div class="e"><span class="t">${e.year}, ${e.season.toLowerCase()}</span>${e.msg}</div>`).join('');
     }
-    while (v.toasts.length) {
-      const t = v.toasts.shift();
+    for (const t of sim.villages.flatMap((x) => x.toasts.splice(0))) {
       const d = document.createElement('div');
       d.className = 'toast';
       d.textContent = t.msg;

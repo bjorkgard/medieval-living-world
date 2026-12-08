@@ -8,19 +8,22 @@ export const BN = SIZE / BUCKET;
 
 export function generateWorld(rng) {
   const terrain = new Terrain(rng);
-  const site = pickSite(terrain, rng);
+  const site = pickSite(terrain, rng, HALF / 2) || { x: 0, z: 0, y: terrain.heightAt(0, 0) };
   const trees = placeTrees(terrain, rng, site);
   const quarries = placeQuarries(terrain, rng, site);
   const entry = pickEntry(terrain, site);
   return { terrain, site, trees, quarries, entry, buckets: bucketTrees(trees) };
 }
 
-function pickSite(t, rng) {
+// A flat, dry spot near water with forest around it, within R of the map centre; ok(x, z) can rule spots out.
+// null when nothing fits.
+export function pickSite(t, rng, R, ok = () => true) {
   let best = null, bestScore = -Infinity;
   for (let pass = 0; pass < 3 && !best; pass++) {
     const relax = pass * 0.6;
-    for (let z = -170; z <= 170; z += 6)
-      for (let x = -170; x <= 170; x += 6) {
+    for (let z = -R; z <= R; z += 6)
+      for (let x = -R; x <= R; x += 6) {
+        if (!ok(x, z)) continue;
         const k = t.cellOf(x, z);
         const h = t.cellH[k];
         if (h < 1.2 || h > 14 + relax * 10) continue;
@@ -47,8 +50,7 @@ function pickSite(t, rng) {
         if (score > bestScore) { bestScore = score; best = { x, z }; }
       }
   }
-  if (!best) best = { x: 0, z: 0 };
-  best.y = t.heightAt(best.x, best.z);
+  if (best) best.y = t.heightAt(best.x, best.z);
   return best;
 }
 
@@ -101,22 +103,36 @@ function placeQuarries(t, rng, site) {
     cands.push({ x, z, s: t.slope[k] * 1.5 + (h - site.y) * 0.1 - r * 0.012 + rng() * 0.5 });
   }
   cands.sort((a, b) => b.s - a.s);
-  const out = [];
-  for (const c of cands) {
-    if (out.some((q) => Math.hypot(q.x - c.x, q.z - c.z) < 40)) continue;
-    const rocks = [];
-    const n = 5 + Math.floor(rng() * 5);
-    for (let i = 0; i < n; i++) {
-      const a = rng() * Math.PI * 2, r = rng() * 4.5;
-      rocks.push({ x: c.x + Math.cos(a) * r, z: c.z + Math.sin(a) * r, s: 1.2 + rng() * 2.4, rot: rng() * 6.28, tilt: rng() });
-    }
-    out.push({ id: out.length, x: c.x, z: c.z, rocks });
-    if (out.length >= 4) break;
+  // the rest of the map gets quarries too, for villages founded later: one per steep spot, well apart
+  const far = [];
+  for (let i = 0; i < 6000; i++) {
+    const x = (rng() - 0.5) * (SIZE - 40), z = (rng() - 0.5) * (SIZE - 40);
+    const k = t.cellOf(x, z);
+    if (k < 0 || t.water[k] || t.waterDist[k] < 3 || Math.hypot(x - site.x, z - site.z) < 200) continue;
+    far.push({ x, z, s: t.slope[k] * 1.5 + t.cellH[k] * 0.05 + rng() * 0.5 });
   }
+  far.sort((a, b) => b.s - a.s);
+  const out = [];
+  const take = (list, max, gap) => {
+    for (const c of list) {
+      if (out.length >= max) break;
+      if (out.some((q) => Math.hypot(q.x - c.x, q.z - c.z) < gap)) continue;
+      const rocks = [];
+      const n = 5 + Math.floor(rng() * 5);
+      for (let i = 0; i < n; i++) {
+        const a = rng() * Math.PI * 2, r = rng() * 4.5;
+        rocks.push({ x: c.x + Math.cos(a) * r, z: c.z + Math.sin(a) * r, s: 1.2 + rng() * 2.4, rot: rng() * 6.28, tilt: rng() });
+      }
+      out.push({ id: out.length, x: c.x, z: c.z, rocks });
+    }
+  };
+  take(cands, 4, 40); // the site's own four
+  take(far, 4 * (SIZE / 512) ** 2, 140); // the map's: as many per 512 m square as the site has
   return out;
 }
 
-function pickEntry(t, site) {
+// Where road arrivals come from: an edge point at a fair walk from the site, or the nearest one (later villages).
+export function pickEntry(t, site, nearest = false) {
   let best = null, bestScore = -Infinity;
   const E = HALF - 4;
   for (let s = 0; s < 128; s++) {
@@ -126,7 +142,7 @@ function pickEntry(t, site) {
     const k = t.cellOf(x, z);
     if (k < 0 || t.water[k] || t.cellH[k] < 1 || t.slope[k] > 1.2) continue;
     const d = Math.hypot(x - site.x, z - site.z);
-    const score = t.coastD(x, z) * 0.02 - t.cellH[k] * 0.15 - Math.abs(d - 210) * 0.02;
+    const score = nearest ? -d : Math.min(150, t.coastD(x, z)) * 0.02 - t.cellH[k] * 0.15 - Math.abs(d - 210) * 0.02;
     if (score > bestScore) { bestScore = score; best = { x, z }; }
   }
   return best || { x: site.x, z: site.z - 150 };

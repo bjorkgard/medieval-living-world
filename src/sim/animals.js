@@ -1,20 +1,31 @@
-// Deer in the forests (hunted) and livestock (sheep, hens, pigs, cows, horses, oxen) inside their enclosures (yards).
+// Deer in the forests (hunted; the world's, shared by every village) and livestock (sheep, hens, pigs, cows, horses,
+// oxen) inside a village's enclosures (yards).
 import { SEASON, HERDS } from './defs.js';
+import { SIZE } from '../world/terrain.js';
 
-export function initAnimals(sim) {
-  sim.deer = [];
-  sim.livestock = [];
-  for (let i = 0; i < 12; i++) {
-    const p = forestSpot(sim);
-    if (p) sim.deer.push({ id: i, x: p[0], z: p[1], heading: sim.rng() * 6.28, state: 'alive', tx: p[0], tz: p[1], pause: sim.rng() * 4, moving: false, stag: sim.rng() < 0.35, run: 0 });
+const DEER = 12; // per 512 m square of map
+
+// Once per world: a dozen roam round the first camp (70-190 m out, as before villages), the rest anywhere in the
+// forests, each near its own home spot. A deer respawns round its home.
+export function initDeer(world) {
+  world.deer = [];
+  for (let i = 0; i < DEER * (SIZE / 512) ** 2; i++) {
+    const home = i < DEER ? { x: world.site.x, z: world.site.z, r0: 70, r1: 190 }
+      : { x: (world.rng() - 0.5) * (SIZE - 80), z: (world.rng() - 0.5) * (SIZE - 80), r0: 0, r1: 60 };
+    const p = forestSpot(world, home);
+    if (p) world.deer.push({ id: i, home, x: p[0], z: p[1], heading: world.rng() * 6.28, state: 'alive', tx: p[0], tz: p[1], pause: world.rng() * 4, moving: false, stag: world.rng() < 0.35, run: 0 });
   }
 }
 
-function forestSpot(sim) {
+export function initAnimals(sim) {
+  sim.livestock = [];
+}
+
+function forestSpot(sim, home) {
   const T = sim.terrain;
   for (let i = 0; i < 200; i++) {
-    const a = sim.rng() * Math.PI * 2, r = 70 + sim.rng() * 120;
-    const x = sim.center.x + Math.cos(a) * r, z = sim.center.z + Math.sin(a) * r;
+    const a = sim.rng() * Math.PI * 2, r = home.r0 + sim.rng() * (home.r1 - home.r0);
+    const x = home.x + Math.cos(a) * r, z = home.z + Math.sin(a) * r;
     const k = T.cellOf(x, z);
     if (k < 0 || T.water[k] || T.forest[k] < 0.05 || T.slope[k] > 1.5 || sim.reserved[k] || sim.occ[k]) continue;
     return [x, z];
@@ -42,11 +53,13 @@ export function spawnStock(sim, yard, n, young = false, kind = HERDS[yard.model]
   }
 }
 
-export function updateAnimals(sim, dt) {
+// Once per world update: deer graze, and flee from the villagers of every village.
+export function updateDeer(sim, dt) {
+  const folk = sim.villages.flatMap((vil) => vil.villagers);
   for (const d of sim.deer) {
     if (d.state === 'gone') {
       if (sim.t > d.respawn) {
-        const p = forestSpot(sim);
+        const p = forestSpot(sim, d.home);
         if (p) Object.assign(d, { x: p[0], z: p[1], tx: p[0], tz: p[1], state: 'alive', pause: 2 });
       }
       continue;
@@ -54,15 +67,11 @@ export function updateAnimals(sim, dt) {
     if (d.state !== 'alive') continue;
     // flee from nearby villagers (except the moment a hunter takes aim)
     if (d.run <= 0) {
-      for (const v of sim.villagers) {
-        if (!v.visible || v.anim === 'aim') continue;
-        const dx = d.x - v.x, dz = d.z - v.z;
-        if (dx * dx + dz * dz < 64) {
-          const L = Math.hypot(dx, dz) || 1;
-          const tx = d.x + (dx / L) * 18, tz = d.z + (dz / L) * 18;
-          if (walkable(sim, tx, tz)) { d.tx = tx; d.tz = tz; d.run = 3; d.pause = 0; }
-          break;
-        }
+      const v = folk.find((o) => o.visible && o.anim !== 'aim' && (d.x - o.x) ** 2 + (d.z - o.z) ** 2 < 64);
+      if (v) {
+        const dx = d.x - v.x, dz = d.z - v.z, L = Math.hypot(dx, dz) || 1;
+        const tx = d.x + (dx / L) * 18, tz = d.z + (dz / L) * 18;
+        if (walkable(sim, tx, tz)) { d.tx = tx; d.tz = tz; d.run = 3; d.pause = 0; }
       }
     }
     moveAnimal(sim, d, dt, d.run > 0 ? 6 : 1.1, () => {
@@ -71,6 +80,9 @@ export function updateAnimals(sim, dt) {
     }, (x, z) => walkable(sim, x, z) && sim.terrain.forest[sim.terrain.cellOf(x, z)] > -0.15);
     d.run -= dt;
   }
+}
+
+export function updateAnimals(sim, dt) {
   for (const s of sim.livestock) {
     const yard = sim.byId(s.yard);
     if (!yard) continue;

@@ -13,6 +13,7 @@ import { abortTask } from '../src/sim/sim.js';
 function at(sim, season, frac) {
   sim.t = YEAR + season * SEASON + DAY * 2 + DAY * frac;
   sim.lastDay = sim.dayIndex(); sim.lastSeason = sim.seasonIndex(); sim.lastYear = sim.year();
+  sim.world.lastDay = sim.lastDay; sim.world.lastSeason = sim.lastSeason; // no world day or season turn either
   sim.nextEventT = Infinity; // only the event the test starts
 }
 
@@ -60,7 +61,7 @@ function play(sim, kind, each = () => {}) {
   const pop = sim.villagers.length, stock = sim.livestock.length, seen = { visitors: 0, phases: new Set(), pulled: new Set(), loads: new Set(), tools: new Set(), anims: new Set() };
   let t = 0;
   while (sim.event === e) {
-    sim.update(0.1); t += 0.1;
+    sim.world.update(0.1); t += 0.1;
     seen.phases.add(e.phase);
     seen.visitors = Math.max(seen.visitors, sim.visitors.length);
     for (const v of sim.villagers) if (v.ev) { seen.pulled.add(v.id); if (v.load) seen.loads.add(v.load); if (v.tool) seen.tools.add(v.tool); }
@@ -82,7 +83,7 @@ function play(sim, kind, each = () => {}) {
 test('events: a comet at nightfall draws the villagers still outdoors to the centre, then fades by dawn', () => {
   const sim = village();
   at(sim, 1, 0.8);
-  sim.update(0.1); // everyone heads home: they are outdoors until they reach the door
+  sim.world.update(0.1); // everyone heads home: they are outdoors until they reach the door
   assert.ok(sim.startEvent('comet'));
   assert.ok(!sim.startEvent('minstrel'), 'one event at a time');
   const r = play(sim, 'comet');
@@ -157,7 +158,7 @@ test('events: no bee swarm without hives or in autumn', () => {
 test('events: the scheduler draws no main dice, so a village plays exactly as before until its first event', () => {
   const a = createSimulation(42).villages[0], b = createSimulation(42).villages[0];
   b.nextEventT = Infinity;
-  while (a.t < a.nextEventT - 0.2) { a.update(0.1); b.update(0.1); }
+  while (a.t < a.nextEventT - 0.2) { a.world.update(0.1); b.world.update(0.1); }
   assert.ok(a.t > EVENT_MIN_GAP, `first event roll at ${a.t.toFixed(0)} s`);
   assert.deepEqual(a.snapshot(), b.snapshot());
   assert.equal(a.rng(), b.rng(), 'main dice in step');
@@ -168,7 +169,7 @@ test('events: random events fire rarely, one at a time, at least the minimum gap
   const runs = [];
   let cur = null;
   for (let i = 0; i < 9000 / 0.1; i++) {
-    sim.update(0.1);
+    sim.world.update(0.1);
     if (sim.event !== cur) {
       if (cur) runs[runs.length - 1].end = sim.t;
       if (sim.event) runs.push({ kind: sim.event.kind, start: sim.t });
@@ -290,12 +291,12 @@ test('events: no event starts on a wedding day before the feast is over; one sti
   const e = sim.event;
   sim.wedding.day++; // announced while the minstrel plays
   let pulled = [];
-  while (sim.event === e) { pulled = sim.villagers.filter((v) => v.ev); sim.update(0.1); }
+  while (sim.event === e) { pulled = sim.villagers.filter((v) => v.ev); sim.world.update(0.1); }
   assert.equal(e.cut, 'wedding');
   assert.ok(pulled.length >= 2, `pulled ${pulled.length}`);
   assert.ok(sim.dayFrac() > 0.42 && sim.dayFrac() < 0.45, `ended at ${sim.dayFrac().toFixed(3)}`);
   assert.deepEqual(stuck(sim), []);
-  sim.update(0.1);
+  sim.world.update(0.1);
   const c = sim.campfire, feast = (v) => v.task?.actions[0]?.k === 'go' && Math.hypot(v.task.actions[0].x - c.x, v.task.actions[0].z - c.z) < 8;
   assert.deepEqual(pulled.filter((v) => !feast(v)).map((v) => v.name), [], 'pulled villagers not on their way to the feast');
 });
@@ -308,10 +309,10 @@ test('events: a bee swarm cut off by its time limit never leaves its victim in t
     const e = sim.event;
     if (e.route !== 'water') continue;
     const v = sim.villager(e.victim);
-    while (sim.event === e && !(e.swimming && inWater(sim, v))) sim.update(0.1);
+    while (sim.event === e && !(e.swimming && inWater(sim, v))) sim.world.update(0.1);
     assert.ok(inWater(sim, v), 'victim swimming');
     e.t = EVENT_LIMIT.bees;
-    sim.update(0.1);
+    sim.world.update(0.1);
     assert.equal(sim.event, null);
     assert.ok(e.timedOut);
     assert.ok(!inWater(sim, v), 'victim left in the water');
@@ -326,7 +327,7 @@ test('events: pilgrims whose fields die before the blessing still finish and lea
   at(sim, 1, 0.3);
   assert.ok(sim.startEvent('pilgrims'));
   const e = sim.event;
-  while (sim.event === e && e.phase !== 'bless') sim.update(0.1);
+  while (sim.event === e && e.phase !== 'bless') sim.world.update(0.1);
   assert.equal(e.phase, 'bless');
   for (const f of sim.fields) f.live = false;
   for (const p of sim.visitors) { p.task = null; p.at = null; }
@@ -406,8 +407,8 @@ test('events: a lost child nobody finds walks home by itself', () => {
   at(sim, 1, 0.52);
   assert.ok(sim.startEvent('lost'));
   const e = sim.event, kid = sim.villager(e.child);
-  while (sim.event === e && e.phase !== 'search') sim.update(0.1);
-  sim.update(0.1);
+  while (sim.event === e && e.phase !== 'search') sim.world.update(0.1);
+  sim.world.update(0.1);
   for (const v of sim.villagers) if (v.ev === e.id && v.id !== kid.id) { v.ev = 0; abortTask(sim, v); } // the searchers give up
   play(sim, 'lost');
   assert.ok(!e.finder, 'found by nobody');
@@ -420,7 +421,7 @@ test('events: a search that runs into the night carries torches', () => {
   assert.ok(sim.startEvent('lost'));
   const e = sim.event;
   let torches = 0;
-  while (sim.event === e) { sim.update(0.1); if (sim.isNight() && e.phase === 'search') torches += sim.villagers.filter((v) => v.tool === 'torch').length; }
+  while (sim.event === e) { sim.world.update(0.1); if (sim.isNight() && e.phase === 'search') torches += sim.villagers.filter((v) => v.tool === 'torch').length; }
   assert.ok(torches > 0, 'no torch in the night search');
   assert.ok(!e.timedOut);
   assert.deepEqual(stuck(sim), []);
@@ -455,7 +456,6 @@ function withWell(seed = 42) {
 
 test('events: a fire put out in time leaves the building standing; builders repair it and it works again', () => {
   const { sim, e, b } = fire(withWell, (bb) => bb.type === 'house' && bb.occupants.length);
-  rain(sim);
   const occ = [...b.occupants];
   const r = play(sim, 'fire');
   for (const ph of ['burn', 'line', 'douse']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
@@ -464,7 +464,7 @@ test('events: a fire put out in time leaves the building standing; builders repa
   assert.ok(r.pulled.size >= 4, `bucket line ${r.pulled.size}`);
   assert.equal(b.stage, 4, 'needs a repair');
   assert.equal(b.fire, 'repair');
-  for (let i = 0; i < DAY * 4 / 0.1 && b.stage < 5; i++) sim.update(0.1);
+  for (let i = 0; i < DAY * 4 / 0.1 && b.stage < 5; i++) sim.world.update(0.1);
   assert.equal(b.stage, 5, 'repaired');
   assert.ok(!b.fire);
   assert.deepEqual(b.occupants, occ, 'residents kept their home');
@@ -483,7 +483,7 @@ test('events: a fire not put out in time leaves a ruin that is rebuilt from the 
   assert.deepEqual(b.occupants, []);
   assert.ok(occ.every((id) => sim.villager(id).home !== b.id), 'residents still in the ruin');
   Object.assign(sim.res, { stone: 60, planks: 60, logs: 40, food: 400 });
-  for (let i = 0; i < DAY * 30 / 0.1 && b.stage < 5; i++) sim.update(0.1);
+  for (let i = 0; i < DAY * 30 / 0.1 && b.stage < 5; i++) sim.world.update(0.1);
   assert.equal(b.stage, 5, `rebuilt (stage ${b.stage})`);
   assert.ok(!b.fire);
   assert.ok(occ.every((id) => sim.villager(id).home === b.id), 'residents back home');
@@ -524,10 +524,10 @@ test('events: no event starts on a funeral morning before the funeral; one still
   const guests = sim.villagers.filter((v) => v.ev === e.id).map((v) => v.id);
   assert.ok(guests.length >= 2);
   sim.funeral = { day: sim.dayIndex(), at: spot, guests: new Set(guests) }; // someone died in the night
-  while (sim.event === e) sim.update(0.1);
+  while (sim.event === e) sim.world.update(0.1);
   assert.equal(e.cut, 'funeral');
   assert.ok(sim.dayFrac() > 0.3 && sim.dayFrac() < 0.33, `ended at ${sim.dayFrac().toFixed(3)}`);
-  sim.update(0.1);
+  sim.world.update(0.1);
   assert.deepEqual([...sim.funeral.guests].map((id) => sim.villager(id).name), [], 'guests not at the funeral');
 });
 
@@ -633,7 +633,7 @@ test('events: passers-by throw mud at the robber in the stocks and go back to th
   const throwers = new Set(), back = new Set();
   let released = false;
   for (let i = 0; i < DAY * 4 / 0.1 && sim.pillory; i++) {
-    sim.update(0.1);
+    sim.world.update(0.1);
     if (s.phase === 'free') released = true;
     assert.equal(sim.snapshot().population, sim.villagers.length);
     assert.ok(!sim.villagers.includes(robber), 'robber counted');
@@ -657,16 +657,16 @@ test('events: a robber event cut off mid-chase still ends with him caught, the g
   const { sim, shop } = robbed();
   assert.ok(sim.startEvent('robber'));
   const e = sim.event;
-  while (sim.event === e && e.phase !== 'chase') sim.update(0.1);
+  while (sim.event === e && e.phase !== 'chase') sim.world.update(0.1);
   assert.equal(e.phase, 'chase');
   assert.ok(shop.stock < 10, 'nothing stolen');
   e.t = EVENT_LIMIT.robber;
-  sim.update(0.1);
+  sim.world.update(0.1);
   assert.equal(sim.event, null);
   assert.equal(shop.stock, 10, 'goods not returned');
   assert.ok(sim.pillory?.p.kind === 'robber', 'robber not in the stocks');
   assert.deepEqual(stuck(sim), []);
-  for (let i = 0; i < DAY * 4 / 0.1 && sim.pillory; i++) sim.update(0.1);
+  for (let i = 0; i < DAY * 4 / 0.1 && sim.pillory; i++) sim.world.update(0.1);
   assert.equal(sim.pillory, null);
 });
 
@@ -678,7 +678,7 @@ test('events: Robin Hood and his men bring gifts; the village feasts and dances 
   assert.ok(sim.visitors.length >= 5 && sim.visitors.length <= 7, `band of ${sim.visitors.length}`);
   assert.equal(sim.visitors[0].kind, 'robin');
   let before = { ...sim.res };
-  while (sim.event === e && e.phase === 'in') { before = { ...sim.res }; sim.update(0.1); }
+  while (sim.event === e && e.phase === 'in') { before = { ...sim.res }; sim.world.update(0.1); }
   assert.equal(e.phase, 'feast');
   for (const k of ['grain', 'hides', 'cloth']) assert.equal(sim.res[k] - before[k], e.gifts[k], `${k} gift credited`);
   assert.ok(Math.abs(sim.res.food - before.food - e.gifts.food) < 3, `food ${before.food} -> ${sim.res.food}, gift ${e.gifts.food}`);
@@ -698,7 +698,7 @@ test('events: no Robin Hood in winter; he gives way to a wedding or a funeral', 
     assert.ok(sim.startEvent('robin'), cut);
     const e = sim.event;
     sim[cut] = cut === 'wedding' ? { a: sim.villagers[0].id, b: sim.villagers[1].id, day: sim.dayIndex() } : { day: sim.dayIndex(), at: [sim.site.x + 6, sim.site.z + 6], guests: new Set() };
-    while (sim.event === e) sim.update(0.1);
+    while (sim.event === e) sim.world.update(0.1);
     assert.equal(e.cut, cut);
     assert.equal(sim.visitors.length, 0, 'band left behind');
     assert.deepEqual(stuck(sim), []);
@@ -712,18 +712,18 @@ test('events: a lost child whose search is cut off by a funeral walks home', () 
   at(sim, 1, 0.52);
   assert.ok(sim.startEvent('lost'));
   const e = sim.event, kid = sim.villager(e.child);
-  while (sim.event === e && e.phase !== 'search') sim.update(0.1);
-  sim.update(0.1);
+  while (sim.event === e && e.phase !== 'search') sim.world.update(0.1);
+  sim.world.update(0.1);
   for (const v of sim.villagers) if (v.ev === e.id && v.id !== kid.id) { v.ev = 0; abortTask(sim, v); } // nobody finds the child
   sim.funeral = { day: sim.dayIndex() + (sim.dayFrac() > 0.3 ? 1 : 0), at: [sim.site.x + 6, sim.site.z + 6], guests: new Set() };
-  while (sim.event === e) sim.update(0.1);
+  while (sim.event === e) sim.world.update(0.1);
   assert.equal(e.cut, 'funeral');
   assert.ok(Math.hypot(kid.x - e.home[0], kid.z - e.home[1]) > 20, 'child already home');
-  sim.update(0.1);
+  sim.world.update(0.1);
   const g = kid.task?.actions[0];
   assert.ok(g?.k === 'go' && Math.hypot(g.x - e.home[0], g.z - e.home[1]) < 3, 'child not on the way home');
   let d = Infinity;
-  for (let i = 0; i < 900; i++) { sim.update(0.1); d = Math.min(d, Math.hypot(kid.x - e.home[0], kid.z - e.home[1])); }
+  for (let i = 0; i < 900; i++) { sim.world.update(0.1); d = Math.min(d, Math.hypot(kid.x - e.home[0], kid.z - e.home[1])); }
   assert.ok(d < 3, `child got within ${d.toFixed(1)} m of home`);
 });
 
@@ -733,7 +733,7 @@ function robberStarts(seed) {
   const { sim, shop } = robbed(seed);
   at(sim, 1, 0.3);
   for (const v of sim.villagers) v.shopDay = sim.dayIndex();
-  for (let i = 0; i < DAY / 0.1 && !sim.startEvent('robber'); i++) sim.update(0.1);
+  for (let i = 0; i < DAY / 0.1 && !sim.startEvent('robber'); i++) sim.world.update(0.1);
   assert.equal(sim.event?.kind, 'robber', `seed ${seed}: no robber all day`);
   return { sim, shop, e: sim.event };
 }
@@ -758,12 +758,12 @@ test('events: the robber steals at dusk or night and is caught and put in the st
 test('events: a robber whose walk to the door fails part-way goes on to the door; he does not wait out his lurk again', () => {
   const { sim, e } = robberStarts(42);
   const p = sim.visitors[0];
-  while (sim.event === e && !(p.anim === 'walk' && !e.loot)) sim.update(0.1);
-  for (let i = 0; i < 20; i++) sim.update(0.1); // well on his way
+  while (sim.event === e && !(p.anim === 'walk' && !e.loot)) sim.world.update(0.1);
+  for (let i = 0; i < 20; i++) sim.world.update(0.1); // well on his way
   assert.ok(p.anim === 'walk' && !e.loot, `not walking to the door: ${p.anim} ${e.phase}`);
   p.task = null; p.wait = 1.5; // what updateVisitor does on a failed walk
   let knelt = false;
-  while (sim.event === e && !e.loot) { sim.update(0.1); if (p.anim === 'kneel' && e.phase !== 'steal') knelt = true; }
+  while (sim.event === e && !e.loot) { sim.world.update(0.1); if (p.anim === 'kneel' && e.phase !== 'steal') knelt = true; }
   assert.ok(!knelt, 'he crouched to lurk again');
   assert.ok(e.loot && dark(sim.dayFrac()) && sim.dayFrac() < 0.9, `theft at ${sim.dayFrac().toFixed(3)}, not at nightfall`);
 });
@@ -772,13 +772,13 @@ test('events: a robber cut off by a wedding or a funeral before he steals is not
   for (const cut of ['wedding', 'funeral']) {
     const { sim, e, shop } = robberStarts(42);
     sim[cut] = cut === 'wedding' ? { a: sim.villagers[0].id, b: sim.villagers[1].id, day: sim.dayIndex() } : { day: sim.dayIndex(), at: [sim.site.x + 6, sim.site.z + 6], guests: new Set() };
-    while (sim.event === e) sim.update(0.1);
+    while (sim.event === e) sim.world.update(0.1);
     assert.equal(e.cut, cut);
     assert.equal(e.loot, null, 'he stole before the cut');
     assert.equal(shop.stock, 10);
     assert.ok(!sim.pillory || sim.pillory.phase !== 'locked', `${cut}: robber locked in the stocks without a theft`);
     const robber = sim.pillory?.p;
-    for (let i = 0; i < DAY / 0.1 && sim.pillory; i++) { sim.update(0.1); assert.ok(sim.pillory?.phase !== 'locked'); }
+    for (let i = 0; i < DAY / 0.1 && sim.pillory; i++) { sim.world.update(0.1); assert.ok(sim.pillory?.phase !== 'locked'); }
     assert.equal(sim.pillory, null, 'robber still about');
     if (robber) assert.ok(Math.hypot(robber.x - e.lair[0], robber.z - e.lair[1]) < 2, 'robber did not reach the forest');
     assert.deepEqual(stuck(sim), []);
@@ -792,7 +792,7 @@ test('events: Robin Hood with the trade stores full gives food only and says so'
   for (const k of ['grain', 'hides', 'cloth']) sim.res[k] = 12;
   assert.ok(sim.startEvent('robin'));
   const e = sim.event;
-  while (sim.event === e && e.phase === 'in') sim.update(0.1);
+  while (sim.event === e && e.phase === 'in') sim.world.update(0.1);
   const msg = sim.log.map((l) => l.msg).find((m) => m.startsWith('Robin Hood gives'));
   assert.equal(msg, `Robin Hood gives the village ${e.gifts.food} food. A feast!`);
 });

@@ -5,6 +5,7 @@ import { createSimulation } from './sim/sim.js';
 import { SEASON, DAY } from './sim/defs.js';
 import { smoothstep, clamp } from './core/rng.js';
 import { G } from './render/env.js';
+import { HALF } from './world/terrain.js';
 import { makeTextures } from './render/textures.js';
 import { initMaterials, updateMaterials } from './render/kit.js';
 import { SkyView } from './render/sky.js';
@@ -99,7 +100,8 @@ function seasonCurves(s) {
 }
 
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
-if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s) }; // dev-only hook for visual checks
+// dev-only hook for visual checks; found() sends settlers out of the largest village now
+if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found() };
 
 // Camera director: flies to a village event (or the wedding feast) at a closer zoom and follows it. Grabbing the
 // controls hands the camera back until the next event; the camera stays where it is when the event ends.
@@ -179,8 +181,8 @@ function frame(now) {
   controls.update();
   // keep the camera above ground and the target on the map
   const t = controls.target;
-  t.x = clamp(t.x, -235, 235);
-  t.z = clamp(t.z, -235, 235);
+  t.x = clamp(t.x, -HALF + 21, HALF - 21);
+  t.z = clamp(t.z, -HALF + 21, HALF - 21);
   t.y += (Math.max(0, sim.terrain.heightAt(t.x, t.z)) - t.y) * Math.min(1, dt * 4);
   const minY = Math.max(sim.groundY(camera.position.x, camera.position.z), 0) + 2.2;
   if (camera.position.y < minY) camera.position.y = minY;

@@ -37,7 +37,7 @@ export const FamilyLife = {
     if (P < MARRY_POP || this.frng() >= chance) return;
     // fewer, larger families: the next wedding waits until the last couple has a home of its own
     if (this.villagers.some((v) => v.spouse && this.byId(v.familyHome)?.stage !== 5)) return;
-    const free = this.villagers.filter((v) => !v.spouse && !v.widowed && !v.hike && stageOf(v.age) === 'adult' && v.age < MARRY_AGE);
+    const free = this.villagers.filter((v) => !v.spouse && !v.widowed && !v.hike && !v.settle && stageOf(v.age) === 'adult' && v.age < MARRY_AGE);
     const men = free.filter((v) => !v.female);
     if (!men.length) return;
     const a = pick(this.frng, men);
@@ -206,7 +206,7 @@ export const FamilyLife = {
 
   planHike() {
     if (this.hike || this.coldForHike()) return;
-    const teens = this.villagers.filter((v) => stageOf(v.age) === 'teen');
+    const teens = this.villagers.filter((v) => stageOf(v.age) === 'teen' && !v.settle);
     if (!teens.length || this.frng() >= HIKE_CHANCE) return;
     const spot = this.hikeSpot();
     if (!spot) return;
