@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, SEASON, DAY, abortTask } from '../src/sim/sim.js';
 import { updateVillager, crewPoint } from '../src/sim/villagers.js';
-import { TRADE_CAP } from '../src/sim/defs.js';
+import { TRADE_CAP, SHOP_CAP } from '../src/sim/defs.js';
 
 const SIM_SECONDS = 15 * 60 * 5; // 15 min real time at 5x
 const SEEDS = [1, 42, 1337, 2024, 90210, 777];
@@ -207,7 +207,7 @@ for (const seed of TRADE_SEEDS) {
 
   test(`trades seed ${seed}: trade goods stay bounded`, () => {
     const { max } = tradeRun(seed);
-    for (const k of GOODS) assert.ok(max[k] <= TRADE_CAP + 2, `${k} peaked at ${max[k].toFixed(1)}`);
+    for (const k of GOODS) assert.ok(max[k] <= TRADE_CAP, `${k} peaked at ${max[k].toFixed(1)}`);
   });
 }
 
@@ -264,4 +264,82 @@ test('trades: buying at a shop moves its stock into the food store', () => {
   assert.ok(sim.sales > 0, 'a purchase happened');
   assert.equal(shop.stock, 10 - sim.sales, 'stock went down by the amount sold');
   assert.equal(sim.res.food, food0 + sim.sales, 'food store went up by the same amount');
+});
+
+// One villager on a fixed job at midday; only villagers tick, so the clock stays put.
+function lone(seed, job) {
+  const sim = createSimulation(seed);
+  sim.villagers.length = 0;
+  sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.6;
+  const v = sim.spawnVillager(sim.site.x, sim.site.z, false);
+  v.job = job;
+  return { sim, v };
+}
+
+test('trades: a walled-in work spot does not stop the tanner', () => {
+  // seed 5: a church staked beside the tannery shut in the vat spot, so the keep waited on leather forever
+  const { sim, v } = lone(7, 'tanner');
+  const p = sim.findPlot('tannery');
+  const b = sim.addBuilding('tannery', p.x, p.z, p.rot, 5);
+  const [sx, sz] = sim.toWorld(b, b.w / 2 + 1.2, 1.3); // the vat spot in tannerTask
+  const k = sim.terrain.cellOf(sx, sz);
+  for (const dk of [-257, -256, -255, -1, 1, 255, 256, 257]) sim.occ[k + dk] = b.id;
+  sim.occ[k] = 0;
+  assert.equal(sim.findPath(...sim.doorOf(b), sx, sz), null, 'vat spot is unreachable');
+  [v.x, v.z] = sim.doorOf(b);
+  sim.res.hides = 3;
+  for (let i = 0; i < 1200 && !sim.res.leather; i++) updateVillager(sim, v, 0.1);
+  assert.ok(sim.res.leather >= 1, `leather made, got ${sim.res.leather}`);
+});
+
+test('trades: a hunter who drops his carcass returns it to the food store', () => {
+  const { sim, v } = lone(7, 'hunter');
+  for (let i = 0; i < 20000 && v.load !== 'carcass'; i++) updateVillager(sim, v, 0.05);
+  assert.equal(v.load, 'carcass', 'the hunter picked up a carcass');
+  const food = sim.res.food;
+  abortTask(sim, v);
+  assert.equal(sim.res.food, food + 7);
+});
+
+test('trades: an aborted purchase never pushes shop stock above SHOP_CAP', () => {
+  const { sim, v } = lone(7, 'none');
+  const p = sim.findPlot('butcher');
+  const shop = sim.addBuilding('butcher', p.x, p.z, p.rot, 5);
+  v.home = sim.buildings.find((b) => b.type === 'tent').id; // errands need a home
+  shop.stock = 10;
+  for (let i = 0; i < 20000 && shop.stock === 10; i++) { v.shopDay = -1; updateVillager(sim, v, 0.05); } // re-roll the daily errand
+  const booked = 10 - shop.stock;
+  assert.ok(booked > 0, 'a purchase was booked');
+  shop.stock = SHOP_CAP; // the butcher filled the counter meanwhile
+  const food = sim.res.food;
+  abortTask(sim, v);
+  assert.equal(shop.stock, SHOP_CAP, 'stock stays at the cap');
+  assert.equal(sim.res.food, food + booked, 'the rest goes to the food store');
+});
+
+test('builders: when every bed is taken, a house is served before older projects', () => {
+  const { sim, v } = lone(7, 'builder');
+  const { x, z } = sim.site;
+  const shop = sim.addBuilding('butcher', x + 40, z + 40, 0, 0);
+  const house = sim.addBuilding('house', x - 40, z - 40, 0, 0);
+  sim.spawnVillager(x, z, true); // two villagers fill the tent
+  assert.ok(sim.homeCapacity() <= sim.villagers.length, 'beds are full');
+  updateVillager(sim, v, 0.1);
+  assert.equal(shop.inTransit.stone, 2, 'no sawpit yet: the oldest project goes first'); // the sawpit needs a plank to finish
+  abortTask(sim, v);
+  sim.addBuilding('sawpit', x, z + 40, 0, 5);
+  updateVillager(sim, v, 0.1);
+  assert.equal(house.inTransit.stone, 2, 'stone booked for the house');
+  assert.equal(shop.inTransit.stone || 0, 0, 'none for the older shop');
+});
+
+test('planner: a house starts even when trade projects fill every slot while beds are full', () => {
+  const sim = createSimulation(7);
+  const { x, z } = sim.site;
+  sim.addBuilding('sawpit', x, z + 40, 0, 5);
+  sim.addBuilding('butcher', x + 40, z + 40, 0, 0); // the only project slot at 2 villagers
+  sim.planner();
+  assert.equal(sim.buildings.filter((b) => b.type === 'house').length, 1, 'a house was started');
+  sim.planner();
+  assert.equal(sim.buildings.filter((b) => b.stage < 5).length, 2, 'only the one house goes over the limit');
 });

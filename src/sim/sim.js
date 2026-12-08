@@ -264,6 +264,12 @@ export class Sim {
     return c;
   }
 
+  // Arrivals stop when every bed is taken, so houses go first until there is room to spare.
+  // Not before planks can be sawn: the sawpit needs a plank of its own to finish.
+  housingShort() {
+    return this.homeCapacity() - this.villagers.length < 2 && !!(this.complete('sawpit') || this.complete('sawmill'));
+  }
+
   rehouse() {
     const homes = this.buildings.filter((b) => b.stage === 5 && DEFS[b.type].cap && b.type !== 'tent');
     const tent = this.buildings.find((b) => b.type === 'tent');
@@ -554,12 +560,14 @@ export class Sim {
     const P = this.villagers.length;
     const active = this.buildings.filter((b) => b.stage < 5);
     const maxProjects = 1 + Math.floor(P / 7);
-    if (active.length < maxProjects) {
+    const housesBuilding = active.filter((b) => b.type === 'house').length;
+    // with every slot taken a house still starts while beds run short: arrivals wait on beds, not on trades
+    const houseOnly = active.length >= maxProjects && this.housingShort() && !housesBuilding;
+    if (active.length < maxProjects || houseOnly) {
       const cap = this.homeCapacity();
-      const housesBuilding = active.filter((b) => b.type === 'house').length;
       const cands = [];
       if (cap - P < 2 + (P > 10 ? 2 : 0) && housesBuilding < 1 + (P >= 14 ? 1 : 0) && P < MAX_POP) cands.push({ type: 'house', prio: cap <= P ? 9.5 : 8 });
-      for (const m of MILESTONES) {
+      for (const m of houseOnly ? [] : MILESTONES) {
         if (m.minPop > P) continue;
         if (this.buildings.filter((b) => b.type === m.type).length >= m.max) continue;
         if (m.needs && !this.complete(m.needs)) continue;

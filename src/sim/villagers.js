@@ -31,6 +31,7 @@ export function abortTask(sim, v) {
     const b = sim.byId(v.carry.to);
     if (b) b.inTransit[v.carry.res] = Math.max(0, (b.inTransit[v.carry.res] || 0) - v.carry.n);
     sim.res[v.carry.res] += v.carry.n;
+    spill(sim, v.carry.res);
   }
   v.carry = null;
   v.load = null;
@@ -190,7 +191,12 @@ function shopTask(sim, v, b) {
     }),
     go(hx, hz),
     doit(() => { v.load = null; }),
-  ], () => { if (!bought) b.stock += n; });
+  ], () => {
+    if (bought) return;
+    const back = Math.max(0, Math.min(n, SHOP_CAP - b.stock)); // the counter may have filled up meanwhile
+    b.stock += back;
+    sim.res.food += n - back;
+  });
 }
 
 function tavernTask(sim, v, t) {
@@ -222,7 +228,7 @@ function butcherTask(sim, v) {
     const n = Math.min(BATCH, Math.floor(sim.res.meat));
     sim.res.meat -= n;
     const block = sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 1.0);
-    const [sx, sz] = sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 0.1);
+    const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 0.1));
     const [kx, kz] = counterSpots(sim, b);
     let done = false;
     return task([
@@ -265,7 +271,7 @@ function bakerTask(sim, v) {
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const mill = sim.complete('mill');
   const oven = sim.toWorld(b, -b.w / 2 - 0.95, -0.4);
-  const [ox, oz] = sim.toWorld(b, -b.w / 2 - 0.95, 1.0);
+  const [ox, oz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 0.95, 1.0));
   const [kx, kz] = counterSpots(sim, b);
   let done = false;
   return task([
@@ -287,7 +293,7 @@ function tannerTask(sim, v) {
   sim.res.hides -= 1;
   const [hx, hz] = sim.doorOf(sim.complete('butcher') || sim.stockpile);
   const vat = sim.toWorld(b, b.w / 2 + 1.2, 0);
-  const [sx, sz] = sim.toWorld(b, b.w / 2 + 1.2, 1.3);
+  const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.2, 1.3));
   let done = false;
   return task([
     go(hx, hz),
@@ -295,8 +301,8 @@ function tannerTask(sim, v) {
     go(sx, sz),
     doit(() => { v.load = null; }),
     work(5, 'kneel', null, vat, () => { b.active = 1; }),
-    doit(() => { done = true; sim.res.leather += 1; }),
-  ], () => { if (!done) sim.res.hides += 1; });
+    doit(() => { done = true; sim.res.leather += 1; spill(sim, 'leather'); }),
+  ], () => { if (!done) { sim.res.hides += 1; spill(sim, 'hides'); } });
 }
 
 function weaverTask(sim, v) {
@@ -305,7 +311,7 @@ function weaverTask(sim, v) {
   sim.res.wool -= 2;
   const [px, pz] = sim.doorOf(sim.complete('pen') || sim.stockpile);
   const loom = sim.toWorld(b, -b.w * 0.2, b.d / 2 + 0.8);
-  const [sx, sz] = sim.toWorld(b, -b.w * 0.2, b.d / 2 + 1.6);
+  const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w * 0.2, b.d / 2 + 1.6));
   let done = false;
   return task([
     go(px, pz),
@@ -313,8 +319,8 @@ function weaverTask(sim, v) {
     go(sx, sz),
     doit(() => { v.load = null; }),
     work(7, 'saw', null, loom),
-    doit(() => { done = true; sim.res.cloth += 1; }),
-  ], () => { if (!done) sim.res.wool += 2; });
+    doit(() => { done = true; sim.res.cloth += 1; spill(sim, 'cloth'); }),
+  ], () => { if (!done) { sim.res.wool += 2; spill(sim, 'wool'); } });
 }
 
 function brewerTask(sim, v) {
@@ -323,7 +329,7 @@ function brewerTask(sim, v) {
   sim.res.grain -= 1;
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const kettle = sim.toWorld(b, b.w / 2 + 1.1, 0);
-  const [sx, sz] = sim.toWorld(b, b.w / 2 + 1.1, 1.3);
+  const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.1, 1.3));
   const tav = sim.complete('tavern');
   let done = false;
   return task([
@@ -332,7 +338,7 @@ function brewerTask(sim, v) {
     go(sx, sz),
     doit(() => { v.load = null; }),
     work(6, 'tend', 'staff', kettle, () => { b.active = 1; }),
-    doit(() => { done = true; sim.res.ale += 2; if (tav) v.load = 'keg'; }),
+    doit(() => { done = true; sim.res.ale += 2; spill(sim, 'ale'); if (tav) v.load = 'keg'; }),
     ...(tav ? [go(...sim.doorOf(tav)), doit(() => { v.load = null; })] : []),
   ], () => { if (!done) { sim.res.grain += 1; spill(sim, 'grain'); } });
 }
@@ -352,9 +358,18 @@ function idleTask(sim, v) {
   return task([go(pt[0] + Math.cos(a) * r, pt[1] + Math.sin(a) * r), work(4 + sim.rng() * 5, 'talk', null, [s.x, s.z])]);
 }
 
-// Meat or grain above TRADE_CAP goes straight into the food store, so neither piles up while the village is short.
+// A side work spot can be walled in by a building staked later; the trade then works at its door instead.
+function workSpot(sim, v, b, x, z) {
+  return sim.findPath(v.x, v.z, x, z) ? [x, z] : sim.doorOf(b);
+}
+
+// No trade good passes TRADE_CAP. Meat or grain above it goes straight into the food store, so neither piles up
+// while the village is short; other goods above it are dropped.
+const TRADE_GOODS = new Set(['meat', 'grain', 'hides', 'wool', 'leather', 'cloth', 'ale']);
 function spill(sim, res) {
-  if ((res === 'meat' || res === 'grain') && sim.res[res] > TRADE_CAP) { sim.res.food += sim.res[res] - TRADE_CAP; sim.res[res] = TRADE_CAP; }
+  if (!TRADE_GOODS.has(res) || sim.res[res] <= TRADE_CAP) return;
+  if (res === 'meat' || res === 'grain') sim.res.food += sim.res[res] - TRADE_CAP;
+  sim.res[res] = TRADE_CAP;
 }
 
 function dropAt(sim, v, b, res, n) {
@@ -518,9 +533,12 @@ function hunterTask(sim, v) {
     }),
     go(deer.x + 0.8, deer.z + 0.8),
     work(1.6, 'kneel', null, [deer.x, deer.z]),
-    doit(() => { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.7; v.load = 'carcass'; v.carry = { res: 'food', n: 7 }; }), // a dropped carcass is eaten, not cut
+    doit(() => { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.7; v.load = 'carcass'; v.carry = { res: 'food', n: 7 }; }),
     ...(butcher ? [...dropAt(sim, v, butcher, 'meat', 7), doit(() => { sim.res.hides = Math.min(TRADE_CAP, sim.res.hides + 1); })] : dropAt(sim, v, sim.sinkOf('food'), 'food', 7)),
-  ], () => { if (hit && deer.state === 'dead') { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.5; } });
+  ], () => {
+    if (v.load === 'carcass') sim.res.food += 7; // dropped on the way: eaten, not cut
+    if (hit && deer.state === 'dead') { deer.state = 'gone'; deer.respawn = sim.t + SEASON * 0.5; }
+  });
 }
 
 function fieldRowPoints(sim, f, row) {
@@ -605,7 +623,9 @@ function shepherdTask(sim, v) {
 }
 
 function builderTask(sim, v) {
-  const projects = sim.buildings.filter((b) => b.stage < 5).sort((a, b) => a.id - b.id);
+  // oldest project first, but houses jump the queue while beds run short
+  const first = sim.housingShort() ? 'house' : null;
+  const projects = sim.buildings.filter((b) => b.stage < 5).sort((a, b) => (b.type === first) - (a.type === first) || a.id - b.id);
   for (const b of projects) {
     const needs = sim.stageNeeds(b);
     for (const [res, n] of needs) {
