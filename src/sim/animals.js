@@ -1,9 +1,9 @@
-// Deer in the forests (hunted) and sheep inside pens.
-import { SEASON } from './defs.js';
+// Deer in the forests (hunted) and livestock (sheep, hens, pigs, cows) inside their enclosures.
+import { SEASON, HERDS } from './defs.js';
 
 export function initAnimals(sim) {
   sim.deer = [];
-  sim.sheep = [];
+  sim.livestock = [];
   for (let i = 0; i < 12; i++) {
     const p = forestSpot(sim);
     if (p) sim.deer.push({ id: i, x: p[0], z: p[1], heading: sim.rng() * 6.28, state: 'alive', tx: p[0], tz: p[1], pause: sim.rng() * 4, moving: false, stag: sim.rng() < 0.35, run: 0 });
@@ -27,12 +27,14 @@ function walkable(sim, x, z) {
   return k >= 0 && !sim.terrain.water[k] && !sim.occ[k] && sim.terrain.slope[k] < 1.8 && sim.reserved[k] !== 3;
 }
 
-export function spawnSheep(sim, pen, n = 5) {
-  pen.sheep = (pen.sheep || 0) + n;
+// young: born in the enclosure (drawn smaller), not part of the starting herd
+export function spawnStock(sim, pen, n, young = false) {
+  const kind = HERDS[pen.model].kind;
+  pen.herd = (pen.herd || 0) + n;
   for (let i = 0; i < n; i++) {
-    // ids from nextId, not the array length: the butcher removes sheep, so lengths repeat
+    // ids from nextId, not the array length: the butcher removes animals, so lengths repeat
     const [x, z] = sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.7, (sim.rng() - 0.5) * pen.d * 0.7);
-    sim.sheep.push({ id: sim.nextId++, pen: pen.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, lamb: n === 1 });
+    sim.livestock.push({ id: sim.nextId++, kind, pen: pen.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, young });
   }
 }
 
@@ -65,10 +67,10 @@ export function updateAnimals(sim, dt) {
     }, (x, z) => walkable(sim, x, z) && sim.terrain.forest[sim.terrain.cellOf(x, z)] > -0.15);
     d.run -= dt;
   }
-  for (const s of sim.sheep) {
+  for (const s of sim.livestock) {
     const pen = sim.byId(s.pen);
     if (!pen) continue;
-    moveAnimal(sim, s, dt, 0.6, () => sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.75, (sim.rng() - 0.5) * pen.d * 0.75), () => true);
+    moveAnimal(sim, s, dt, HERDS[pen.model].speed, () => sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.75, (sim.rng() - 0.5) * pen.d * 0.75), () => true);
   }
 }
 

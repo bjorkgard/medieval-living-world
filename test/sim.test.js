@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, SEASON, DAY, abortTask } from '../src/sim/sim.js';
 import { updateVillager, crewPoint } from '../src/sim/villagers.js';
-import { TRADE_CAP, SHOP_CAP, YEAR, JOB_LABEL, stageOf } from '../src/sim/defs.js';
+import { TRADE_CAP, SHOP_CAP, YEAR, JOB_LABEL, HERDS, stageOf } from '../src/sim/defs.js';
+import { spawnStock } from '../src/sim/animals.js';
 
 const SIM_SECONDS = 15 * 60 * 5; // 15 min real time at 5x
 const SEEDS = [1, 42, 1337, 2024, 90210, 777];
@@ -36,7 +37,7 @@ test('snapshot shape matches window.__world contract', () => {
   for (const k of ['year', 'season', 'population', 'buildings', 'felledTrees', 'roadCells']) assert.ok(k in w, k);
   assert.ok(Array.isArray(w.buildings));
   for (const b of w.buildings) assert.ok(typeof b.type === 'string' && typeof b.stage === 'string');
-  for (const r of ['food', 'meat', 'grain', 'hides', 'leather', 'wool', 'cloth', 'ale']) assert.equal(typeof w.resources[r], 'number', r);
+  for (const r of ['food', 'meat', 'grain', 'hides', 'leather', 'wool', 'cloth', 'ale', 'honey']) assert.equal(typeof w.resources[r], 'number', r);
 });
 
 // ---------------------------------------------------------------- construction crews
@@ -124,7 +125,15 @@ test('crew: slots are released after abort and after completion', () => {
 
 // ---------------------------------------------------------------- food trades
 const TRADES = ['butcher', 'bakery', 'tannery', 'weaver', 'brewery'];
-const GOODS = ['meat', 'grain', 'hides', 'leather', 'wool', 'cloth', 'ale'];
+const GOODS = ['meat', 'grain', 'hides', 'leather', 'wool', 'cloth', 'ale', 'honey'];
+const LIVESTOCK = { coop: 'hen', sty: 'pig', byre: 'cow' };
+// An animal is inside its enclosure when its local coordinates fall within the footprint.
+function inside(sim, a) {
+  const b = sim.byId(a.pen);
+  if (!b) return false;
+  const c = Math.cos(b.rot), s = Math.sin(b.rot), dx = a.x - b.x, dz = a.z - b.z;
+  return Math.abs(dx * c - dz * s) <= b.w / 2 && Math.abs(dx * s + dz * c) <= b.d / 2;
+}
 const TRADE_SEEDS = [1, 2024]; // 2024: a boxed-in builder once leaked bookings and froze every project
 const TRADE_SECONDS = 12000;
 
@@ -133,7 +142,7 @@ const tradeRuns = new Map();
 function tradeRun(seed) {
   if (tradeRuns.has(seed)) return tradeRuns.get(seed);
   const sim = createSimulation(seed);
-  const r = { sim, stockTicks: { butcher: 0, bakery: 0 }, made: { leather: 0, cloth: 0, ale: 0 }, slaughtered: 0, penEmpty: false, max: {}, popAt9000: 0 };
+  const r = { sim, stockTicks: { butcher: 0, bakery: 0 }, made: { leather: 0, cloth: 0, ale: 0 }, slaughtered: 0, penEmpty: false, max: {}, popAt9000: 0, kinds: new Set(), outside: [] };
   const penSheep = new Map();
   const waiting = new Map(); // building id -> seconds a stage waited on leather/cloth
   const dt = 0.1;
@@ -146,9 +155,10 @@ function tradeRun(seed) {
     for (const k of Object.keys(r.stockTicks)) if (sim.complete(k)?.stock > 0) r.stockTicks[k]++;
     for (const pen of sim.completeAll('pen')) {
       const prev = penSheep.get(pen.id);
-      if (prev !== undefined && pen.sheep < prev) { r.slaughtered++; if (pen.sheep <= 0) r.penEmpty = true; }
-      penSheep.set(pen.id, pen.sheep);
+      if (prev !== undefined && pen.herd < prev) { r.slaughtered++; if (pen.herd <= 0) r.penEmpty = true; }
+      penSheep.set(pen.id, pen.herd);
     }
+    if (i % 50 === 0) for (const a of sim.livestock) { r.kinds.add(a.kind); if (!inside(sim, a)) r.outside.push(`${a.kind} ${a.id} at t=${sim.t.toFixed(0)}`); }
     for (const b of sim.buildings) {
       if (b.stage >= 5) { waiting.delete(b.id); continue; }
       const wants = sim.stageNeeds(b).some(([res, n]) => (res === 'leather' || res === 'cloth') && (b.delivered[res] || 0) < n);
@@ -212,6 +222,22 @@ for (const seed of TRADE_SEEDS) {
     assert.ok(kids.length > 0, 'children born in the village');
     assert.ok(sim.complete('playfield'), 'playfield built');
     for (const v of sim.villagers) if (stageOf(v.age) !== 'adult') assert.ok(!JOB_LABEL[v.job], `${stageOf(v.age)} works as ${v.job}`);
+  });
+
+  test(`livestock seed ${seed}: coop, sty, byre and hives are built`, () => {
+    const { sim } = tradeRun(seed);
+    for (const type of ['coop', 'sty', 'byre', 'hives']) assert.ok(sim.complete(type), `${type} built`);
+  });
+
+  test(`livestock seed ${seed}: hens, pigs and cows spawn and stay inside their enclosures`, () => {
+    const { kinds, outside } = tradeRun(seed);
+    for (const kind of Object.values(LIVESTOCK)) assert.ok(kinds.has(kind), `${kind} seen, got ${[...kinds]}`);
+    assert.deepEqual(outside.slice(0, 5), [], 'animals outside their enclosure');
+  });
+
+  test(`livestock seed ${seed}: eggs, milk, honey, pork, beef and hides are produced`, () => {
+    const { sim } = tradeRun(seed);
+    for (const k of ['eggs', 'milk', 'honey', 'pork', 'beef', 'hides']) assert.ok(sim.made[k] > 0, `${k} made: ${JSON.stringify(sim.made)}`);
   });
 
   test(`trades seed ${seed}: trade goods stay bounded`, () => {
@@ -324,6 +350,43 @@ test('trades: an aborted purchase never pushes shop stock above SHOP_CAP', () =>
   abortTask(sim, v);
   assert.equal(shop.stock, SHOP_CAP, 'stock stays at the cap');
   assert.equal(sim.res.food, food + booked, 'the rest goes to the food store');
+});
+
+test('livestock: honey goes into the food store without a brewery, and the brewer brews it into ale with one', () => {
+  const { sim, v } = lone(7, 'herder');
+  const p = sim.findPlot('hives');
+  const hives = sim.addBuilding('hives', p.x, p.z, p.rot, 5);
+  [v.x, v.z] = sim.doorOf(hives);
+  const food = sim.res.food;
+  for (let i = 0; i < 2000 && !sim.made.honey; i++) updateVillager(sim, v, 0.1);
+  assert.ok(sim.made.honey > 0, 'honey taken');
+  assert.equal(sim.res.food, food + sim.made.honey, 'all of it went into the food store');
+  assert.equal(sim.res.honey, 0);
+  const q = sim.findPlot('brewery');
+  sim.addBuilding('brewery', q.x, q.z, q.rot, 5);
+  Object.assign(sim.res, { honey: 3, grain: 0, ale: 0 });
+  v.job = 'brewer'; abortTask(sim, v);
+  for (let i = 0; i < 4000 && !sim.res.ale; i++) updateVillager(sim, v, 0.1);
+  assert.ok(sim.res.ale > 0 && sim.res.honey < 3, `ale ${sim.res.ale} from honey ${sim.res.honey}`);
+});
+
+test('livestock: the butcher takes a cow above the keep number for beef and hides, never below it', () => {
+  const { sim, v } = lone(7, 'butcher');
+  const s = sim.findPlot('butcher');
+  sim.addBuilding('butcher', s.x, s.z, s.rot, 5).stock = 0;
+  const p = sim.findPlot('byre');
+  const byre = sim.addBuilding('byre', p.x, p.z, p.rot, 4);
+  sim.addWork(byre, 1e9); // completes and brings the starting herd
+  assert.equal(sim.livestock.filter((a) => a.pen === byre.id && a.kind === 'cow').length, HERDS.byre.start, 'cows spawned');
+  const keep = HERDS.byre.keep;
+  spawnStock(sim, byre, keep - byre.herd);
+  for (let i = 0; i < 3000; i++) updateVillager(sim, v, 0.1);
+  assert.equal(byre.herd, keep, 'no cow taken at the keep number');
+  spawnStock(sim, byre, 2);
+  sim.res.meat = 0;
+  for (let i = 0; i < 6000 && byre.herd > keep; i++) updateVillager(sim, v, 0.1);
+  assert.equal(byre.herd, keep, 'cows above the keep number slaughtered');
+  assert.ok(sim.made.beef >= 9 && sim.made.hides >= 2, JSON.stringify(sim.made));
 });
 
 test('builders: when every bed is taken, a house is served before older projects', () => {

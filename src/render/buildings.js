@@ -1,11 +1,11 @@
 // Syncs sim buildings to staged 3D models; palisade / stone wall rings; resource piles; campfire.
 import * as THREE from 'three';
-import { buildModel, swingAngle, seesawTilt } from './models.js';
+import { buildModel, swingAngle, seesawTilt, HIVE_SKEPS } from './models.js';
 import { Kit, MATS } from './kit.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const _v = new THREE.Vector3();
-const ANIMATED = ['sign', 'sails', 'wheel', 'flag', 'swing', 'seesaw']; // model parts that move on their own, shown once complete
+const ANIMATED = ['sign', 'sails', 'wheel', 'flag', 'swing', 'seesaw', 'bees']; // model parts that move on their own, shown once complete
 const riding = (sim, anim) => sim.villagers.some((v) => v.anim === anim && v.visible);
 
 export class BuildingsView {
@@ -299,6 +299,12 @@ export class BuildingsView {
       // swing and seesaw move only while a child rides them, and settle when left
       if (m.swing) m.swing.rotation.x = riding(sim, 'swing') ? swingAngle(sim.t) : m.swing.rotation.x * Math.exp(-dt * 1.5);
       if (m.seesaw && riding(sim, 'seesaw')) m.seesaw.rotation.z = seesawTilt(sim.t);
+      // bees circle the skeps by day, outside winter
+      if (m.bees) m.bees.visible = b.stage >= 5 && sim.seasonIndex() !== 3 && !sim.isNight();
+      if (m.bees?.visible) m.bees.children.forEach((o, i) => {
+        const a = time * (1.6 + (i % 4) * 0.5) + i * 2.1, r = 0.4 + (i % 3) * 0.3;
+        o.position.set(HIVE_SKEPS[i % 3] + Math.cos(a) * r, 1.1 + Math.sin(time * 3 + i) * 0.35, 0.9 + Math.sin(a * 1.3) * r);
+      });
     }
     for (const [id, v] of this.views) if (!seen.has(id)) this.dispose(id, v);
     this.updateHikeTent();

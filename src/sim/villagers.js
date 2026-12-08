@@ -1,5 +1,5 @@
 // Villager behaviour: job task planners + a small action executor (go / work / do / boat / field / sleep).
-import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, PEN_KEEP, AGE, stageOf } from './defs.js';
+import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, HERDS, YIELD, AGE, stageOf } from './defs.js';
 import { WATER_DEEP } from '../world/terrain.js';
 
 const go = (x, z) => ({ k: 'go', x, z });
@@ -282,24 +282,29 @@ function butcherTask(sim, v) {
       doit(() => { v.load = null; }),
     ], () => { if (!done) { sim.res.meat += n; spill(sim, 'meat'); } });
   }
-  const pen = !full && sim.completeAll('pen').find((p) => p.sheep > PEN_KEEP);
-  const sheep = pen && sim.sheep.find((s) => s.pen === pen.id);
-  if (sheep) {
+  const pen = !full && sim.buildings.find((p) => p.stage === 5 && HERDS[p.model]?.keep && p.herd > HERDS[p.model].keep);
+  const beast = pen && sim.livestock.find((s) => s.pen === pen.id);
+  if (beast) {
+    const h = HERDS[pen.model];
     const [gx, gz] = sim.doorOf(pen);
     return task([
       go(gx, gz),
-      walk(sheep.x, sheep.z),
-      work(2, 'kneel', null, [sheep.x, sheep.z]),
+      walk(beast.x, beast.z),
+      work(2, 'kneel', null, [beast.x, beast.z]),
       doit(() => {
-        const i = sim.sheep.indexOf(sheep);
-        if (i < 0 || pen.sheep <= PEN_KEEP) return false;
-        sim.sheep.splice(i, 1);
-        pen.sheep--;
+        const i = sim.livestock.indexOf(beast);
+        if (i < 0 || pen.herd <= h.keep) return false;
+        sim.livestock.splice(i, 1);
+        pen.herd--;
         v.load = 'carcass';
       }),
       walk(gx, gz),
-      ...dropAt(sim, v, b, 'meat', 5),
-      doit(() => { sim.res.hides = Math.min(TRADE_CAP, sim.res.hides + 1); }),
+      ...dropAt(sim, v, b, 'meat', h.meat),
+      doit(() => {
+        sim.res.hides = Math.min(TRADE_CAP, sim.res.hides + h.hides);
+        sim.made[h.cut] = (sim.made[h.cut] || 0) + h.meat;
+        if (h.hides) sim.made.hides = (sim.made.hides || 0) + h.hides;
+      }),
     ]);
   }
   return counterTask(sim, v, b);
@@ -372,13 +377,15 @@ function weaverTask(sim, v) {
   ], () => { if (!done) { sim.res.wool += 2; spill(sim, 'wool'); } });
 }
 
+// Honey (mead) goes first, so the grain stays with the baker.
 function brewerTask(sim, v) {
   const b = sim.complete('brewery');
-  if (!b || sim.res.grain < 1 || sim.res.ale >= TRADE_CAP) return null;
+  const src = sim.res.honey >= 1 ? 'honey' : 'grain';
+  if (!b || sim.res[src] < 1 || sim.res.ale >= TRADE_CAP) return null;
   const spot = workSpot(sim, v, b, ...sim.toWorld(b, b.w / 2 + 1.1, 1.3));
   if (!spot) return null;
-  sim.res.grain -= 1;
-  const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
+  sim.res[src] -= 1;
+  const [bx, bz] = sim.doorOf(src === 'honey' ? sim.complete('hives') || sim.stockpile : sim.sinkOf('grain'));
   const kettle = sim.toWorld(b, b.w / 2 + 1.1, 0);
   const [sx, sz] = spot;
   const tav = sim.complete('tavern');
@@ -391,7 +398,7 @@ function brewerTask(sim, v) {
     work(6, 'tend', 'staff', kettle, () => { b.active = 1; }),
     doit(() => { done = true; sim.res.ale += 2; spill(sim, 'ale'); if (tav) v.load = 'keg'; }),
     ...(tav ? [go(...sim.doorOf(tav)), doit(() => { v.load = null; })] : []),
-  ], () => { if (!done) { sim.res.grain += 1; spill(sim, 'grain'); } });
+  ], () => { if (!done) { sim.res[src] += 1; spill(sim, src); } });
 }
 
 function festivalTask(sim, v) {
@@ -503,12 +510,13 @@ function workSpot(sim, v, b, x, z) {
   return [[x, z], sim.doorOf(b)].find(([px, pz]) => reachable(sim, v, b, px, pz)) || null;
 }
 
-// No trade good passes TRADE_CAP. Meat or grain above it goes straight into the food store, so neither piles up
+// No trade good passes TRADE_CAP. Meat, grain or honey above it goes straight into the food store, so none piles up
 // while the village is short; other goods above it are dropped.
-const TRADE_GOODS = new Set(['meat', 'grain', 'hides', 'wool', 'leather', 'cloth', 'ale']);
+const TRADE_GOODS = new Set(['meat', 'grain', 'hides', 'wool', 'leather', 'cloth', 'ale', 'honey']);
+const EDIBLE = new Set(['meat', 'grain', 'honey']);
 function spill(sim, res) {
   if (!TRADE_GOODS.has(res) || sim.res[res] <= TRADE_CAP) return;
-  if (res === 'meat' || res === 'grain') sim.res.food += sim.res[res] - TRADE_CAP;
+  if (EDIBLE.has(res)) sim.res.food += sim.res[res] - TRADE_CAP;
   sim.res[res] = TRADE_CAP;
 }
 
@@ -761,8 +769,36 @@ function shepherdTask(sim, v) {
     go(gx, gz),
     ...pts.flatMap((p) => [{ k: 'walk', x: p[0], z: p[1], anim: 'walk', speed: 0.5 }, work(2.5, 'tend', 'staff')]),
     walk(gx, gz),
-    doit(() => { sim.res.food += 0.35 * (pen.sheep || 0); if (sim.complete('weaver')) sim.res.wool = Math.min(TRADE_CAP, sim.res.wool + 0.2 * (pen.sheep || 0)); }),
+    doit(() => { sim.res.food += 0.35 * (pen.herd || 0); if (sim.complete('weaver')) sim.res.wool = Math.min(TRADE_CAP, sim.res.wool + 0.2 * (pen.herd || 0)); }),
   ]);
+}
+
+// Once a day per building: eggs from the coop, milk at the byre, honey from the hives (none in winter).
+// Honey is kept for the brewer once the brewery stands; everything else goes into the food store at the gate.
+function herderTask(sim, v) {
+  const day = sim.dayIndex(), winter = sim.seasonIndex() === 3;
+  const b = sim.buildings.find((x) => x.stage === 5 && YIELD[x.model] && x.yieldDay !== day && !(winter && x.model === 'hives'));
+  if (!b) return null;
+  b.yieldDay = day; // booked, so a second herder takes the next building
+  const [prod, per] = YIELD[b.model];
+  const [gx, gz] = sim.doorOf(b);
+  const pen = HERDS[b.model];
+  // inside an enclosure: kneel by one of its animals; at the hives: tend them from the front
+  const beast = pen && sim.livestock.find((s) => s.pen === b.id);
+  const at = beast ? [beast.x, beast.z] : [b.x, b.z];
+  let done = false;
+  return task([
+    go(gx, gz),
+    ...(beast ? [walk(...sim.toWorld(b, (sim.rng() - 0.5) * b.w * 0.5, (sim.rng() - 0.5) * b.d * 0.5))] : []),
+    work(4, beast ? 'kneel' : 'tend', null, at),
+    ...(beast ? [walk(gx, gz)] : []),
+    doit(() => {
+      done = true;
+      const n = per * (pen ? b.herd || 0 : 1);
+      sim.made[prod] = (sim.made[prod] || 0) + n;
+      if (prod === 'honey' && sim.complete('brewery')) { sim.res.honey += n; spill(sim, 'honey'); } else sim.res.food += n;
+    }),
+  ], () => { if (!done) b.yieldDay = -1; });
 }
 
 // only: restrict to these projects (a couple on its own house); they deliver and build but leave gathering to others.
@@ -901,6 +937,7 @@ const JOBS = {
   hunter: hunterTask,
   farmer: farmerTask,
   shepherd: shepherdTask,
+  herder: herderTask,
   butcher: butcherTask,
   baker: bakerTask,
   tanner: tannerTask,

@@ -1018,7 +1018,112 @@ function brewery(b, rng) {
   return { K, smoke: [sm], lights: [[-w * 0.2 + 0.95, y0 + 2.2, d / 2 + 0.3]] };
 }
 
-const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery };
+// Post-and-rail fence round a w x d enclosure, with a gate gap in the front (+z) side where doorOf() stands.
+function fence(P, R, w, d, h, rails, gap = 1.6) {
+  const post = (x, z) => P.cyl(MATS.timber, 0.07, 0.08, h, 5, x, h / 2, z, { color: 0xa08060 });
+  const n = Math.max(2, Math.round(w / 1.6)), m = Math.max(2, Math.round(d / 1.6));
+  for (let i = 0; i <= n; i++) {
+    const x = -w / 2 + (i / n) * w;
+    post(x, -d / 2);
+    if (Math.abs(x) >= gap / 2) post(x, d / 2);
+  }
+  for (let i = 1; i < m; i++) for (const x of [-w / 2, w / 2]) post(x, -d / 2 + (i / m) * d);
+  const side = w / 2 - gap / 2, c = { color: 0xb09070, ts: 1 };
+  for (const y of rails) {
+    R.box(MATS.timber, w, 0.07, 0.07, 0, y, -d / 2, c);
+    for (const sx of [-1, 1]) R.box(MATS.timber, side, 0.07, 0.07, sx * (gap / 2 + side / 2), y, d / 2, c);
+    for (const sx of [-1, 1]) R.box(MATS.timber, 0.07, 0.07, d, sx * w / 2, y, 0, c);
+  }
+}
+
+function trough(K, x, z, len, ry = 0) {
+  K.box(MATS.planks, len, 0.3, 0.5, x, 0.15, z, { color: 0x8a6a4a, ts: 1, ry });
+  K.box(MATS.plain, len - 0.15, 0.04, 0.35, x, 0.29, z, { color: 0x5a6a70, ry });
+}
+
+// Hen coop: a hen house on legs with a ramp, in a small wattle-fenced run.
+function coop(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  fence(K[2], K[3], w, d, 0.9, [0.3, 0.6], 1.2);
+  const hx = -w / 2 + 1.5, hz = -d / 2 + 1.0;
+  for (const [x, z] of [[-1, -0.6], [1, -0.6], [-1, 0.6], [1, 0.6]]) K[2].box(MATS.timber, 0.12, 0.6, 0.12, hx + x, 0.3, hz + z, { color: 0x8a7060 });
+  K[3].box(MATS.planks, 2.2, 1.0, 1.4, hx, 1.1, hz, { color: 0xb08a60, ts: 1 });
+  K[3].box(MATS.planks, 0.35, 0.4, 0.06, hx + 0.5, 0.85, hz + 0.72, { color: 0x3a2a1a });
+  K[3].box(MATS.planks, 0.4, 0.04, 1.3, hx + 0.5, 0.35, hz + 1.25, { rx: -0.5, color: 0xa08060, ts: 1 }); // ramp
+  K[4].roof(MATS.thatch, 2.7, 1.9, 0.7, 0.2, hx, 1.55, hz, { ts: 2 });
+  trough(K[5], w / 2 - 1.3, d / 2 - 0.9, 1.2);
+  for (let i = 0; i < 6; i++) K[5].ball(MATS.plain, 0.05, (rng() - 0.3) * w * 0.6, 0.03, (rng() - 0.5) * d * 0.6, { color: 0xd8c070, detail: 0 }); // spilt grain
+  return { K };
+}
+
+// Pigsty: low plank walls round a muddy yard, a lean-to at the back and a trough.
+function sty(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, h = 0.85, gap = 1.3, c = { color: 0x8a6a48, ts: 1 };
+  stakes(K[0], w, d);
+  K[1].box(MATS.plain, w - 0.3, 0.04, d - 0.3, 0, 0.02, 0, { color: 0x5a4430 }); // mud
+  for (let i = 0; i < 5; i++) K[1].ball(MATS.plain, 0.4 + rng() * 0.4, (rng() - 0.5) * w * 0.6, -0.12, (rng() - 0.5) * d * 0.5, { sy: 0.3, color: 0x4a3828, detail: 1 });
+  for (const [x, z] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2], [-gap / 2, d / 2], [gap / 2, d / 2]]) K[2].box(MATS.timber, 0.15, h + 0.15, 0.15, x, (h + 0.15) / 2, z, { color: 0x6a5040 });
+  const side = w / 2 - gap / 2;
+  K[3].box(MATS.planks, w, h, 0.08, 0, h / 2, -d / 2, c);
+  for (const sx of [-1, 1]) K[3].box(MATS.planks, 0.08, h, d, sx * w / 2, h / 2, 0, c);
+  for (const sx of [-1, 1]) K[3].box(MATS.planks, side, h, 0.08, sx * (gap / 2 + side / 2), h / 2, d / 2, c);
+  // lean-to over the back third
+  for (const x of [-w / 2 + 0.3, 0, w / 2 - 0.3]) K[2].box(MATS.timber, 0.12, 1.4, 0.12, x, 0.7, -d / 2 + 1.6, { color: 0x8a7060 });
+  K[4].box(MATS.thatch, w + 0.4, 0.25, 2.2, 0, 1.6, -d / 2 + 0.9, { rx: -0.25, ts: 2 });
+  trough(K[5], w / 2 - 1.2, d / 2 - 0.7, 1.4);
+  K[5].ball(MATS.thatch, 0.5, -w / 2 + 1.0, 0.2, -d / 2 + 0.8, { sy: 0.5, color: 0xd0b060 });
+  return { K };
+}
+
+// Byre and pasture: a fenced grazing field with a thatched cow shed in the back corner, a trough and hay.
+function byre(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  fence(K[2], K[3], w, d, 1.3, [0.5, 1.0]);
+  const sw = 5, sd = 3.2, H = 2.2, sx = w / 2 - sw / 2 - 0.4, sz = -d / 2 + sd / 2 + 0.4;
+  K[1].box(MATS.stone, sw + 0.2, 0.3, sd + 0.2, sx, 0.1, sz, { color: 0xb8b0a0, ts: 1.5 });
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) K[2].box(MATS.timber, 0.2, H, 0.2, sx + x * sw / 2, 0.25 + H / 2, sz + z * sd / 2, { color: 0x6a5040, ts: 1 });
+  K[3].box(MATS.planks, sw, H, 0.1, sx, 0.25 + H / 2, sz - sd / 2, { color: 0x8a6448, ts: 1.5 });
+  for (const s of [-1, 1]) K[3].box(MATS.planks, 0.1, H, sd, sx + s * sw / 2, 0.25 + H / 2, sz, { color: 0x8a6448, ts: 1.5 });
+  // front open to the pasture, half boarded
+  K[3].box(MATS.planks, sw * 0.35, H, 0.1, sx - sw * 0.325, 0.25 + H / 2, sz + sd / 2, { color: 0x8a6448, ts: 1.5 });
+  K[4].roof(MATS.thatch, sw + 0.8, sd + 1.0, 1.3, 0.35, sx, 0.25 + H - 0.3, sz, { ts: 2.2 });
+  K[4].cyl(MATS.thatch, 0.3, 0.3, sw + 0.9, 8, sx, 0.25 + H + 1.2, sz, { rz: Math.PI / 2, color: 0xb09060, ts: 1.5 });
+  trough(K[5], -w / 2 + 2, d / 2 - 1.5, 2.2, Math.PI / 2);
+  for (let i = 0; i < 2; i++) K[5].cyl(MATS.thatch, 0.55, 0.55, 0.9, 10, -w / 2 + 1.4 + i * 1.3, 0.55, -d / 2 + 1.2, { rx: Math.PI / 2, color: 0xd8c070, ts: 1 }); // hay bales
+  void rng;
+  return { K };
+}
+
+// Beehives: coiled straw skeps with straw caps on a bench, flowers in front; bees fly while complete (buildings.js).
+export const HIVE_SKEPS = [-1.5, 0, 1.5]; // skep positions along x, where the bees circle
+function hives(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, straw = 0xd8b868;
+  stakes(K[0], w, d);
+  for (const x of [-w / 2 + 0.3, w / 2 - 0.3]) for (const z of [-0.4, 0.4]) K[2].box(MATS.timber, 0.1, 0.5, 0.1, x, 0.25, z, { color: 0x8a7060 });
+  K[2].box(MATS.planks, w - 0.2, 0.08, 1.1, 0, 0.52, 0, { color: 0xa08060, ts: 1 });
+  for (const x of HIVE_SKEPS) {
+    // coils narrowing upward, each a slightly different straw shade
+    for (let i = 0; i < 5; i++) K[3].cyl(MATS.plain, 0.4 - i * 0.07, 0.42 - i * 0.07, 0.15, 12, x, 0.64 + i * 0.14, 0, { color: i % 2 ? straw : 0xc8a858 });
+    K[3].box(MATS.plain, 0.14, 0.08, 0.06, x, 0.62, 0.4, { color: 0x2a1a10 }); // entrance
+    K[4].cone(MATS.thatch, 0.3, 0.45, 8, x, 1.48, 0, { color: 0xc0a060, ts: 1 }); // straw hackle against the rain
+  }
+  const cols = [0xd04848, 0xe0d050, 0x8a60c0, 0xf0f0f0];
+  for (let i = 0; i < 14; i++) K[5].ball(MATS.plain, 0.08, (rng() - 0.5) * w, 0.2, d / 2 - 0.2 + rng() * 0.8, { color: cols[i % cols.length], detail: 0 });
+  const BK = new Kit();
+  BK.ball(MATS.plain, 0.08, 0, 0, 0, { sz: 1.4, color: 0xe0b020, detail: 0 });
+  const bee = BK.build().children[0];
+  const bees = new THREE.Group();
+  for (let i = 0; i < 14; i++) bees.add(i ? bee.clone() : bee);
+  return { K, bees };
+}
+
+const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery, coop, sty, byre, hives };
 
 export function buildModel(b, sim) {
   const rng = mulberry32(Math.floor(b.variant * 1e9) + b.id);
