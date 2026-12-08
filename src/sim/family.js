@@ -198,8 +198,14 @@ export const FamilyLife = {
   children() { return this.villagers.filter((v) => v.age < AGE.ADULT); },
 
   // ---------- teen hikes ----------
+  // No camping in winter: a hike (at most 2 nights) must also be home before winter starts.
+  coldForHike(t = this.t) {
+    const winter = (x) => Math.floor(x / SEASON) % 4 === 3;
+    return winter(t) || winter(t + DAY * 2.3);
+  },
+
   planHike() {
-    if (this.hike) return;
+    if (this.hike || this.coldForHike()) return;
     const teens = this.villagers.filter((v) => stageOf(v.age) === 'teen');
     if (!teens.length || this.frng() >= HIKE_CHANCE) return;
     const spot = this.hikeSpot();
