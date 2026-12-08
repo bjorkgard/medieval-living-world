@@ -465,12 +465,17 @@ function riderRun(until = () => false) {
   const { sim, v } = lone(7, 'hunter');
   const stable = finish(sim, 'stable');
   const horses = sim.livestock.filter((a) => a.yard === stable.id);
-  const seen = { tether: false, step: 0, counts: [] };
+  const seen = { tether: false, step: 0, counts: [], drift: 0 };
+  let tie = null;
   for (let i = 0; i < 20000; i++) {
     const [x, z] = [v.x, v.z];
     updateVillager(sim, v, 0.1);
     if (v.mount?.out === 'ride') seen.step = Math.max(seen.step, Math.hypot(v.x - x, v.z - z) / 0.1 / v.speed);
-    if (v.mount?.out === 'tether') seen.tether = true;
+    if (v.mount?.out === 'tether') {
+      seen.tether = true;
+      tie ??= [v.mount.x, v.mount.z];
+      seen.drift = Math.max(seen.drift, Math.hypot(v.mount.x - tie[0], v.mount.z - tie[1]));
+    } else tie = null;
     const c = horseCount(sim, stable);
     if (c.paddock + c.ride + c.tether !== stable.herd) seen.counts.push(JSON.stringify(c));
     if (until(v) || (i > 10 && !v.task)) break;
@@ -495,6 +500,7 @@ test('horses: a far hunter rides out faster, tethers the horse at the spot and b
   assert.equal(v.task, null, 'task finished');
   assert.ok(seen.step > 1.5, `rode faster than walking: ${seen.step.toFixed(2)}x`);
   assert.ok(seen.tether, 'horse tethered while hunting');
+  assert.ok(seen.drift < 0.01, `tethered horse stays put (moved ${seen.drift.toFixed(2)} m)`);
   assert.deepEqual(seen.counts.slice(0, 3), [], 'paddock + ridden + tethered = herd');
   assert.ok(atHome(sim, horses), 'horse back in the paddock');
   assert.equal(v.mount, null);

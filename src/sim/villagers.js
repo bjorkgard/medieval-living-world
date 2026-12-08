@@ -106,7 +106,7 @@ function moveAlong(sim, v, dt, speedMul = 1) {
   }
   const nk = sim.terrain.cellOf(v.x, v.z);
   if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk); }
-  if (v.mount?.out) lead(v, v.mount);
+  if (v.mount?.out in AHEAD) lead(v, v.mount); // a tethered horse stays put
   return v.pi >= p.length;
 }
 
