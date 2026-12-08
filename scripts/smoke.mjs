@@ -1,6 +1,8 @@
 // Browser smoke test (no extra deps): starts the Vite dev server, drives headless Chrome over CDP,
 // sets 5x speed, collects console errors and window.__world, optionally saves screenshots.
-// Usage: node scripts/smoke.mjs [--minutes 5] [--shots dir] [--chrome path] [--gpu]
+// Usage: node scripts/smoke.mjs [--minutes 5] [--shots dir] [--chrome path] [--gpu] [--advance simSeconds] [--focus type,type]
+// --advance runs the sim ahead in the page before the timed run; --focus frames each listed building (complete) at the end.
+// --focus also takes rider, tether and plow: the sim runs on (up to 2000 s) until one shows by day, then pauses and frames it.
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,12 +11,14 @@ import { join } from 'node:path';
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const MIN = +arg('--minutes', 15);
 const SHOTS = arg('--shots', '');
+const ADVANCE = +arg('--advance', 0);
+const FOCUS = arg('--focus', '').split(',').filter(Boolean);
 const CHROME = arg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const PORT = 5199, DBG = 9339;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // detached = own process group, so cleanup can kill npx and the vite child together
-const vite = spawn('npx', ['vite', '--port', String(PORT), '--strictPort', '--bypass-lock'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+const vite = spawn('npx', ['vite', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort', '--bypass-lock'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 let viteOut = '';
 vite.stdout.on('data', (d) => { viteOut += d; });
 vite.stderr.on('data', (d) => { viteOut += d; });
@@ -47,6 +51,7 @@ async function main() {
       if (m.params.type === 'error') errors.push(text);
       if (m.params.type === 'warning') warnings.push(text);
     }
+    if (m.method === 'Page.frameNavigated' && !m.params.frame.parentId) console.log('page at', m.params.frame.url); // a reload restarts the sim
     if (m.method === 'Runtime.exceptionThrown') errors.push('EXCEPTION ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
     if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('LOG ' + m.params.entry.text + ' ' + (m.params.entry.url || ''));
   });
@@ -55,7 +60,7 @@ async function main() {
   await send('Runtime.enable');
   await send('Log.enable');
   await send('Page.enable');
-  await send('Page.navigate', { url: `http://localhost:${PORT}/` });
+  await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
   await sleep(6000);
   console.log('page:', await evalJS('document.title + " | ui=" + !!document.querySelector("#chron") + " | world=" + typeof window.__world'));
   console.log('renderer:', await evalJS(`(() => { const c = document.createElement('canvas').getContext('webgl2'); const e = c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'n/a'; })()`));
@@ -66,6 +71,7 @@ async function main() {
     writeFileSync(join(SHOTS, name + '.png'), Buffer.from(r.result.data, 'base64'));
   };
   await shot('00-start');
+  if (ADVANCE) console.log('advanced to t =', await evalJS(`(() => { const s = window.__view.sim; for (let i = 0; i < ${ADVANCE} / 0.1; i++) s.update(0.1); return Math.round(s.t); })()`));
   await evalJS(`document.querySelector('button[data-speed="5"]').click()`);
   const t0 = Date.now();
   let fpsSamples = [];
@@ -83,7 +89,55 @@ async function main() {
     if (++k % 4 === 0) await shot(`t${String(k).padStart(2, '0')}`);
   }
   await shot('zz-end');
-  const final = JSON.parse(await evalJS('JSON.stringify(window.__world)'));
+  if (FOCUS.length) {
+    await evalJS(`(() => { const s = window.__view.sim; while (s.isNight() || s.dayFrac() < 0.35) s.update(0.1); })()`); // daylight
+    const PICK = { rider: `s.villagers.find((v) => v.mount?.out === 'ride' && v.anim === 'ride')`, tether: `s.livestock.find((a) => a.out === 'tether')`, plow: `s.villagers.find((v) => v.anim === 'plow' && v.mount)?.mount` };
+    for (const type of FOCUS) {
+      if (PICK[type]) {
+        const at = await evalJS(`(() => {
+          const { sim: s, camera, controls, setSpeed } = window.__view;
+          let o = null;
+          for (let i = 0; i < 20000; i++) { if (!s.isNight() && s.dayFrac() > 0.3 && (o = ${PICK[type]})) break; s.update(0.1); }
+          if (!o) return false;
+          setSpeed(0);
+          const y = s.groundY(o.x, o.z);
+          // low camera 8 m out, from the side whose line of sight crosses the fewest buildings and standing trees
+          let best = null;
+          for (let i = 0; i < 16; i++) {
+            const a = o.heading + Math.PI / 2 + (i * Math.PI) / 8, cx = o.x + Math.sin(a) * 8, cz = o.z + Math.cos(a) * 8;
+            let hits = 0;
+            for (let f = 0.15; f <= 1; f += 0.1) {
+              const px = o.x + (cx - o.x) * f, pz = o.z + (cz - o.z) * f, k = s.terrain.cellOf(px, pz);
+              hits += (k < 0 || s.occ[k] ? 3 : 0) + s.treesNear(px, pz, 3.5).filter((tr) => tr.state === 'standing').length;
+            }
+            if (!best || hits < best[0]) best = [hits, cx, cz];
+          }
+          controls.target.set(o.x, y + 1, o.z);
+          camera.position.set(best[1], y + 3.5, best[2]);
+          controls.update();
+          return Math.round(s.t);
+        })()`);
+        console.log('focus', type, at ? 'framed at t = ' + at : 'NOT SEEN');
+        await sleep(2500);
+        if (at) await shot('focus-' + type);
+        continue;
+      }
+      const framed = await evalJS(`(() => {
+        const { sim, camera, controls } = window.__view;
+        const b = sim.buildings.find((x) => x.type === '${type}' && x.stage === 5);
+        if (!b) return false;
+        const r = Math.max(b.w, b.d) * 0.9 + 5, fx = Math.sin(b.rot), fz = Math.cos(b.rot);
+        controls.target.set(b.x, b.y, b.z);
+        camera.position.set(b.x + fx * r * 0.7 + fz * r * 0.3, b.y + r * 0.95, b.z + fz * r * 0.7 - fx * r * 0.3); // from the front, high enough to clear neighbours
+        controls.update();
+        return true;
+      })()`);
+      console.log('focus', type, framed ? 'framed' : 'NOT BUILT');
+      await sleep(2500);
+      if (framed) await shot('focus-' + type);
+    }
+  }
+  const final = JSON.parse(await evalJS('JSON.stringify(window.__world)') || '{"buildings":[]}'); // {} when the page was lost
   console.log('FINAL', JSON.stringify({ ...final, buildings: final.buildings.map((b) => b.type + ':' + b.stage) }));
   console.log('console errors:', errors.length);
   for (const e of errors.slice(0, 20)) console.log('  ERR', e.slice(0, 400));

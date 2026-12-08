@@ -235,7 +235,7 @@ export class TerrainView {
       this.yardVersion = yardKey;
       this.yard = new Uint8Array(N * N);
       for (const bld of this.sim.buildings) {
-        if (!bld.cells || bld.type === 'bridge' || bld.model === 'pen') continue;
+        if (!bld.cells || bld.type === 'bridge' || bld.model === 'pen' || bld.model === 'byre' || bld.model === 'stable') continue; // grass inside pen, pasture and paddock
         for (const k of bld.cells) {
           const i = k % N, j = (k / N) | 0;
           for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {

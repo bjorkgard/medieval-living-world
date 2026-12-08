@@ -28,19 +28,24 @@ export const DEFS = {
   sawpit: { label: 'Sawpit', w: 6, d: 4.5, stages: [[], S(0, 0, 2), [], S(0, 1)], work: 2.5, site: 'forest', minPop: 2, prio: 10, max: 1 },
   dock: { label: 'Fishing hut', w: 5, d: 4, stages: [[], S(0, 2), S(0, 1), S(0, 1)], work: 2.5, site: 'shore', minPop: 3, prio: 9, max: 1 },
   farm: { label: 'Farm and barn', w: 10, d: 7, stages: [S(2), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'open', minPop: 4, prio: 9, max: 1 },
+  coop: { label: 'Hen coop', w: 7, d: 5, stages: [[], S(0, 0, 1), S(0, 0, 1), []], work: 1.5, site: 'open', minPop: 5, prio: 6.5, max: 1, walk: true },
   well: { label: 'Well', w: 3, d: 3, stages: [S(2), [], S(2), S(0, 1)], work: 2.5, site: 'center', minPop: 5, prio: 5, max: 1 },
   smithy: { label: 'Smithy', w: 7, d: 6, stages: [S(3), S(0, 2), S(2, 1), S(0, 2)], work: 4, site: 'any', minPop: 6, prio: 7, max: 1 },
   pen: { label: 'Sheep pen', w: 12, d: 9, stages: [[], S(0, 0, 2), S(0, 0, 2), []], work: 2, site: 'open', minPop: 7, prio: 6, max: 1, walk: true },
+  sty: { label: 'Pigsty', w: 7, d: 5, stages: [[], S(0, 0, 2), S(0, 1, 1), []], work: 2, site: 'open', minPop: 9, prio: 7, max: 1, walk: true },
+  byre: { label: 'Byre and pasture', w: 16, d: 12, stages: [[], S(0, 0, 2), S(0, 0, 3), S(0, 0, 2)], work: 2, site: 'open', minPop: 10, prio: 6.5, max: 1, walk: true },
   chapel: { label: 'Chapel', w: 8, d: 5.5, stages: [S(2), S(0, 3), S(0, 3), S(0, 2)], work: 4, site: 'center', minPop: 9, prio: 6, max: 1 },
   sawmill: { label: 'Sawmill', w: 10, d: 7, stages: [S(2), S(0, 3), S(0, 3), S(0, 2, 0, 1)], work: 4, site: 'forest', minPop: 11, prio: 7, max: 1 },
   mill: { label: 'Windmill', w: 6, d: 6, stages: [S(3), S(0, 3), S(2, 1), S(0, 2, 0, 1)], work: 4.5, site: 'high', minPop: 13, prio: 6, max: 1, needs: 'farm' },
   butcher: { label: "Butcher's shop", w: 7, d: 5.5, stages: [S(2), S(0, 2), S(0, 2), S(0, 2)], work: 3.5, site: 'road', minPop: 8, prio: 7, max: 1 },
-  tannery: { label: 'Tannery', w: 8, d: 6, stages: [[], S(0, 2, 1), S(0, 2), S(0, 2)], work: 3.5, site: 'any', minPop: 10, prio: 5, max: 1, needs: 'butcher' },
+  tannery: { label: 'Tannery', w: 8, d: 6, stages: [[], S(0, 2, 1), S(0, 2), S(0, 2)], work: 3.5, site: 'any', minPop: 10, prio: 6, max: 1, needs: 'butcher' },
   bakery: { label: 'Bakery', w: 8, d: 6, stages: [S(3), S(0, 2), S(2, 1), S(0, 2)], work: 4, site: 'road', minPop: 12, prio: 7, max: 1, needs: 'farm' },
-  weaver: { label: "Weaver's cottage", w: 7, d: 5.5, stages: [S(2), S(0, 2), S(0, 2), S(0, 2)], work: 3.5, site: 'any', minPop: 14, prio: 5, max: 1, needs: 'pen' },
-  brewery: { label: 'Brewery', w: 9, d: 6.5, stages: [S(3), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'any', minPop: 16, prio: 5, max: 1, needs: 'bakery' },
+  weaver: { label: "Weaver's cottage", w: 7, d: 5.5, stages: [S(2), S(0, 2), S(0, 2), S(0, 2)], work: 3.5, site: 'any', minPop: 14, prio: 6, max: 1, needs: 'pen' },
+  brewery: { label: 'Brewery', w: 9, d: 6.5, stages: [S(3), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'any', minPop: 16, prio: 6, max: 1, needs: 'bakery' },
+  hives: { label: 'Beehives', w: 5, d: 2.5, stages: [[], S(0, 0, 1), [], S(0, 0, 1)], work: 1.5, site: 'open', near: 'farm', minPop: 12, prio: 6, max: 1, needs: 'farm' },
   tavern: { label: 'Tavern', w: 11, d: 8, cap: 2, stages: [S(3), S(0, 4), S(0, 4), S(0, 3)], work: 5, site: 'road', minPop: 15, prio: 6, max: 1 },
   farm2: { label: 'Farm and barn', model: 'farm', w: 10, d: 7, stages: [S(2), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'open', minPop: 17, prio: 6, max: 1 },
+  stable: { label: 'Stable and paddock', w: 14, d: 10, stages: [[], S(0, 0, 2), S(0, 0, 3), S(0, 0, 2)], work: 2, site: 'open', minPop: 18, prio: 6, max: 1, walk: true },
   market: { label: 'Market', w: 16, d: 16, stages: [S(4), S(0, 2), S(0, 2), S(0, 2)], work: 4, site: 'center', minPop: 19, prio: 6, max: 1, walk: true },
   pen2: { label: 'Sheep pen', model: 'pen', w: 12, d: 9, stages: [[], S(0, 0, 2), S(0, 0, 2), []], work: 2, site: 'open', minPop: 21, prio: 4, max: 1, walk: true },
   palisade: { label: 'Palisade', ring: true, stages: [[], S(0, 0, 6), S(0, 0, 6), S(0, 0, 4)], work: 6, minPop: 24, prio: 5, max: 1 },
@@ -64,9 +69,26 @@ export const stageOf = (age) => (age < AGE.CHILD ? 'baby' : age < AGE.TEEN ? 'ch
 // Trade materials: a stage asks for them only once the building that makes them is complete.
 export const PRODUCER = { leather: 'tannery', cloth: 'weaver' };
 export const SHOP_CAP = 40; // food a shop counter holds
-export const TRADE_CAP = 12; // store limit for meat, grain, hides, wool, leather, cloth and ale
+export const TRADE_CAP = 12; // store limit for meat, grain, hides, wool, leather, cloth, ale and honey
 export const BATCH = 4; // meat a butcher cuts or grain a baker bakes per task
-export const PEN_KEEP = 6; // the butcher slaughters only from a pen with more sheep than this
+
+// Livestock by enclosure model: starting herd, spring breeding (chance per day, young per birth, cap), wander speed,
+// and the butcher's keep number (he slaughters only above it; 0 = never) with the meat, hides and cut name it yields.
+// Horses are ridden (villagers.js), never slaughtered; foals (young) stay in the paddock.
+export const HERDS = {
+  pen: { kind: 'sheep', start: 5, p: 0.5, litter: 1, cap: 8, speed: 0.6, keep: 6, meat: 5, hides: 1, cut: 'mutton' },
+  coop: { kind: 'hen', start: 6, p: 0.5, litter: 1, cap: 10, speed: 0.8, keep: 0 },
+  sty: { kind: 'pig', start: 3, p: 0.7, litter: 2, cap: 10, speed: 0.5, keep: 4, meat: 6, hides: 0, cut: 'pork' },
+  byre: { kind: 'cow', start: 3, p: 0.35, litter: 1, cap: 6, speed: 0.4, keep: 4, meat: 9, hides: 2, cut: 'beef' },
+  stable: { kind: 'horse', start: 3, p: 0.35, litter: 1, cap: 4, speed: 0.7, keep: 0 },
+};
+export const OXEN = 2; // draught oxen kept at the byre once farm and byre both stand; not part of the milk herd
+// What the herder takes once a day: product and amount, per animal (perHead) or for the whole building (none in winter).
+export const YIELD = {
+  coop: { prod: 'eggs', n: 0.8, perHead: true },
+  byre: { prod: 'milk', n: 2.5, perHead: true },
+  hives: { prod: 'honey', n: 5, perHead: false },
+};
 
 export const HOME_TYPES = new Set(['tent', 'house', 'tavern', 'family']);
 export const MILESTONES = Object.entries(DEFS).filter(([, d]) => d.minPop).map(([type, d]) => ({ type, ...d }));
@@ -77,5 +99,5 @@ export const NAMES_F = ['Alice', 'Agnes', 'Matilda', 'Emma', 'Joan', 'Isabel', '
 export const JOB_LABEL = {
   builder: 'builder', woodcutter: 'woodcutter', sawyer: 'sawyer', quarrier: 'quarrier', fisher: 'fisher',
   hunter: 'hunter', farmer: 'farmer', shepherd: 'shepherd', smith: 'smith', settler: 'settler',
-  butcher: 'butcher', baker: 'baker', tanner: 'tanner', brewer: 'brewer', weaver: 'weaver',
+  butcher: 'butcher', baker: 'baker', tanner: 'tanner', brewer: 'brewer', weaver: 'weaver', herder: 'herder',
 };

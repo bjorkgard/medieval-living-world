@@ -1,4 +1,4 @@
-// Articulated low-poly villagers (walk / work animations, carried loads, tools), deer, sheep and boats.
+// Articulated low-poly villagers (walk / work animations, carried loads, tools), deer, livestock and boats.
 import * as THREE from 'three';
 import { mulberry32 } from '../core/rng.js';
 import { Kit, MATS } from './kit.js';
@@ -192,18 +192,121 @@ function makeDeer(d) {
 
 function makeSheep(s) {
   const P = MATS.plain;
-  const root = new THREE.Group();
   const g = geo((K) => {
-    const r = s.lamb ? 0.22 : 0.34;
+    const r = s.young ? 0.22 : 0.34;
     for (let i = 0; i < 5; i++) K.ball(P, r, (i % 2 - 0.5) * r * 0.6, 0.6 + (i % 3) * 0.05, (i - 2) * r * 0.35, { color: 0xf0ece0, detail: 1 });
     K.ball(P, r * 0.45, 0, 0.66, r * 1.35, { sz: 1.3, color: 0x2a2420, detail: 1 });
-    for (const [x, z] of [[-0.12, 0.18], [0.12, 0.18], [-0.12, -0.18], [0.12, -0.18]]) K.box(P, 0.06, 0.45, 0.06, x * (s.lamb ? 0.7 : 1), 0.22, z * (s.lamb ? 0.7 : 1), { color: 0x2a2420 });
+    for (const [x, z] of [[-0.12, 0.18], [0.12, 0.18], [-0.12, -0.18], [0.12, -0.18]]) K.box(P, 0.06, 0.45, 0.06, x * (s.young ? 0.7 : 1), 0.22, z * (s.young ? 0.7 : 1), { color: 0x2a2420 });
   });
+  return animal(g);
+}
+
+function animal(g, scale = 1) {
+  const root = new THREE.Group();
   const m = new THREE.Mesh(g, BODY);
   m.castShadow = true;
+  m.scale.setScalar(scale);
   root.add(m);
   return { root, body: m, phase: Math.random() * 6 };
 }
+
+const HEN_COLS = [0xf4efe4, 0xa0582a, 0x2a2622, 0xc88a48];
+function makeHen(s) {
+  const P = MATS.plain, col = HEN_COLS[s.id % HEN_COLS.length];
+  return animal(geo((K) => {
+    K.ball(P, 0.16, 0, 0.3, 0, { sz: 1.3, color: col, detail: 1 });
+    K.ball(P, 0.09, 0, 0.46, 0.15, { color: col, detail: 1 });
+    K.box(P, 0.03, 0.07, 0.08, 0, 0.56, 0.15, { color: 0xc02020 }); // comb
+    K.cone(P, 0.025, 0.07, 4, 0, 0.45, 0.25, { rx: Math.PI / 2, color: 0xe0a030 }); // beak
+    K.box(P, 0.1, 0.12, 0.05, 0, 0.38, -0.2, { rx: -0.6, color: col }); // tail
+    for (const x of [-0.05, 0.05]) K.box(P, 0.02, 0.16, 0.02, x, 0.08, 0, { color: 0xe0a030 });
+  }), s.young ? 0.6 : 1);
+}
+
+function makePig(s) {
+  const P = MATS.plain, pink = 0xe8a8a0;
+  return animal(geo((K) => {
+    K.ball(P, 0.3, 0, 0.42, 0, { sz: 1.6, sy: 0.9, color: pink, detail: 1 });
+    K.ball(P, 0.17, 0, 0.46, 0.45, { color: pink, detail: 1 });
+    K.cyl(P, 0.08, 0.09, 0.1, 8, 0, 0.42, 0.62, { rx: Math.PI / 2, color: 0xd88880 }); // snout
+    for (const x of [-0.1, 0.1]) K.cone(P, 0.06, 0.12, 4, x, 0.62, 0.42, { rx: 0.4, color: pink }); // ears
+    for (const [x, z] of [[-0.13, 0.22], [0.13, 0.22], [-0.13, -0.22], [0.13, -0.22]]) K.box(P, 0.08, 0.2, 0.08, x, 0.1, z, { color: 0xd89890 });
+  }), s.young ? 0.55 : 1);
+}
+
+const COW_SCALE = 1.15; // shoulder ~1.45 m: clearly bigger than sheep and pigs, about a horse's height
+function makeCow(s) {
+  const P = MATS.plain, base = s.id % 2 ? 0xf0ece4 : 0x8a5a3a, spot = s.id % 2 ? 0x2a2420 : 0xf0ece4;
+  return animal(geo((K) => {
+    K.box(P, 0.62, 0.6, 1.3, 0, 0.95, 0, { color: base });
+    K.box(P, 0.64, 0.3, 0.4, 0, 1.05, 0.15, { color: spot });
+    K.box(P, 0.64, 0.25, 0.3, 0, 0.9, -0.4, { color: spot });
+    K.box(P, 0.36, 0.38, 0.42, 0, 1.05, 0.82, { rx: 0.3, color: base }); // head
+    K.box(P, 0.3, 0.2, 0.12, 0, 0.92, 1.03, { rx: 0.3, color: 0xe0b0a0 }); // muzzle
+    for (const x of [-1, 1]) K.cone(P, 0.04, 0.2, 4, x * 0.2, 1.3, 0.78, { rz: -x * 1.0, color: 0xe8e0c8 }); // horns
+    K.ball(P, 0.12, 0, 0.62, -0.25, { color: 0xe8b0a8, detail: 0 }); // udder
+    for (const [x, z] of [[-0.22, 0.5], [0.22, 0.5], [-0.22, -0.5], [0.22, -0.5]]) K.box(P, 0.13, 0.66, 0.13, x, 0.33, z, { color: base });
+    K.box(P, 0.05, 0.6, 0.05, 0, 0.85, -0.68, { rx: 0.15, color: base }); // tail
+  }), (s.young ? 0.55 : 1) * COW_SCALE);
+}
+// Horse: legs swing on their own hinges (walk in the paddock, faster gait under a rider); the saddle shows while it is
+// out, a tethering post while it waits at a work spot.
+const HORSE_COLS = [0x9a5a30, 0x7a4626, 0xb0703a, 0x8a5032, 0xa86a40]; // chestnut and bay shades; mane and tail darker
+export const SADDLE = 1.5; // rider's pelvis height above the ground
+function makeHorse(s) {
+  const P = MATS.plain, col = HORSE_COLS[s.id % HORSE_COLS.length], dark = 0x2a2018;
+  const r = animal(geo((K) => {
+    K.box(P, 0.5, 0.55, 1.5, 0, 1.2, 0, { color: col });
+    K.box(P, 0.3, 0.75, 0.35, 0, 1.6, 0.75, { rx: -0.5, color: col }); // neck
+    K.box(P, 0.24, 0.26, 0.6, 0, 1.95, 1.05, { rx: 0.5, color: col }); // head
+    K.box(P, 0.06, 0.6, 0.3, 0, 1.75, 0.65, { rx: -0.5, color: dark }); // mane
+    for (const x of [-0.07, 0.07]) K.cone(P, 0.04, 0.14, 4, x, 2.2, 0.88, { color: col });
+    K.box(P, 0.1, 0.7, 0.12, 0, 1.0, -0.82, { rx: 0.25, color: dark }); // tail
+  }), s.young ? 0.6 : 1);
+  const legG = geo((K) => K.box(P, 0.12, 0.95, 0.12, 0, -0.47, 0, { color: col }));
+  r.legs = [];
+  for (const [x, z] of [[-0.16, 0.6], [0.16, 0.6], [-0.16, -0.6], [0.16, -0.6]]) {
+    const L = new THREE.Group();
+    L.position.set(x, 0.95, z);
+    L.add(new THREE.Mesh(legG, BODY));
+    r.body.add(L);
+    r.legs.push(L);
+  }
+  r.saddle = new THREE.Mesh(geo((K) => {
+    K.box(P, 0.56, 0.1, 0.55, 0, 1.5, 0.05, { color: 0x5a3020 });
+    K.box(P, 0.6, 0.02, 0.7, 0, 1.46, 0.05, { color: 0xa83a32 }); // saddle cloth
+  }), BODY);
+  r.tether = new THREE.Mesh(geo((K) => {
+    K.cyl(P, 0.06, 0.07, 1.1, 5, 0, 0.55, 1.7, { color: 0x8a6a4a });
+    K.cyl(P, 0.012, 0.012, 0.8, 3, 0, 1.3, 1.35, { rx: 1.0, color: 0xc0b090 }); // rope to the halter
+  }), BODY);
+  r.body.add(r.saddle, r.tether);
+  return r;
+}
+
+// Ox: a heavy grey beast with a yoke, grey so it never reads as a (white or brown) cow; the plough behind it shows while it is at the plough (it walks 2.4 ahead of the farmer).
+function makeOx(s) {
+  const P = MATS.plain, base = s.id % 2 ? 0x6e6a64 : 0x8c8780;
+  const r = animal(geo((K) => {
+    K.box(P, 0.75, 0.75, 1.5, 0, 1.05, 0, { color: base });
+    K.box(P, 0.42, 0.45, 0.48, 0, 1.15, 0.95, { rx: 0.3, color: base }); // head
+    K.box(P, 0.34, 0.22, 0.14, 0, 1.0, 1.18, { rx: 0.3, color: 0x2e2c2a }); // muzzle
+    for (const x of [-1, 1]) K.cone(P, 0.05, 0.4, 4, x * 0.32, 1.42, 0.9, { rz: -x * 1.3, color: 0xe8e0c8 }); // horns
+    for (const [x, z] of [[-0.26, 0.55], [0.26, 0.55], [-0.26, -0.55], [0.26, -0.55]]) K.box(P, 0.16, 0.7, 0.16, x, 0.35, z, { color: base });
+    K.box(P, 0.05, 0.65, 0.05, 0, 0.9, -0.78, { rx: 0.15, color: base }); // tail
+    K.box(P, 1.1, 0.12, 0.14, 0, 1.5, 0.62, { color: 0x8a6a4a }); // yoke
+  }));
+  r.plough = new THREE.Mesh(geo((K) => {
+    const wood = { color: 0x8a6a4a };
+    for (const x of [-0.38, 0.38]) K.box(P, 0.06, 0.06, 2.0, x, 1.0, -0.4, { rx: 0.25, ...wood }); // traces from the yoke
+    K.box(P, 0.12, 0.12, 1.0, 0, 0.45, -1.7, { rx: 0.2, ...wood }); // beam
+    K.box(P, 0.08, 0.3, 0.5, 0, 0.12, -1.95, { rx: -0.5, color: 0x606060 }); // share
+    for (const x of [-0.18, 0.18]) K.box(P, 0.05, 0.05, 0.9, x, 0.55, -2.15, { rx: -0.9, ...wood }); // handles back to the farmer
+  }), BODY);
+  r.body.add(r.plough);
+  return r;
+}
+const MAKE = { sheep: makeSheep, hen: makeHen, pig: makePig, cow: makeCow, horse: makeHorse, ox: makeOx };
 
 function makeBoat() {
   const K = new Kit();
@@ -304,7 +407,7 @@ export class VillagersView {
     initProps();
     this.figs = new Map();
     this.deer = new Map();
-    this.sheep = new Map();
+    this.stock = new Map();
     this.boats = new Map();
     this.camPos = new THREE.Vector3();
   }
@@ -338,7 +441,7 @@ export class VillagersView {
     T.cx = 0.03 + V.lean;
     if (moving) gait(T, f.phase, A, V.arm, sp);
     else idle(T, t, f.seed);
-    switch (v.anim) {
+    switch (v.mount?.out === 'ride' ? 'ride' : v.anim) {
       case 'chop': case 'pick': {
         // u: 0 = impact, 1 = wound up overhead; slow wind-up, fast strike, held follow-through
         const c = (t * 1.1) % 1;
@@ -448,6 +551,16 @@ export class VillagersView {
         T.al = T.ar = -1.1; T.el = T.er = -0.6; T.alz = 0.15; T.arz = -0.15; T.cx = 0.1 - 0.1 * c;
         break;
       }
+      case 'ride': { // astride the saddle, reins in both hands, rising with the trot
+        const c = moving ? Math.abs(Math.sin(f.phase * 2)) : 0;
+        Object.assign(T, { sit: 1, tl: -1.35, tr: -1.35, tlz: -0.42, trz: 0.42, kl: 1.5, kr: 1.5, fl: 0, fr: 0, hy: 0, cy: 0, hr: 0, cr: 0, px: 0 });
+        T.al = T.ar = -0.75; T.el = T.er = -0.9; T.alz = 0.12; T.arz = -0.12;
+        T.cx = 0.12 + 0.06 * c; T.nx = -0.05; T.br = 0;
+        break;
+      }
+      case 'plow': // hands on the plough handles, leaning into the furrow
+        T.al = T.ar = -0.5; T.el = T.er = -0.3; T.alz = 0.25; T.arz = -0.25; T.cx += 0.25; T.nx = 0.2;
+        break;
       case 'wave':
         T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
         T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;
@@ -480,6 +593,7 @@ export class VillagersView {
       p.x += Math.sin(v.heading) * out; p.z += Math.cos(v.heading) * out;
       p.y += 2.4 - SWING_ROPE * Math.cos(a) + 0.03 - sit;
     } else if (v.anim === 'seesaw') p.y += 0.49 - SEESAW_ARM * Math.sin(seesawTilt(this.sim.t)) - sit;
+    else if (v.mount?.out === 'ride') p.y += SADDLE - sit; // on horseback: the horse is drawn under the rider
   }
 
   update(dt, camera) {
@@ -535,16 +649,29 @@ export class VillagersView {
       }
     }
     const flock = new Set();
-    for (const s of sim.sheep) {
+    for (const s of sim.livestock) {
       flock.add(s.id);
-      let r = this.sheep.get(s.id);
-      if (!r) { r = makeSheep(s); this.scene.add(r.root); this.sheep.set(s.id, r); }
-      const y = sim.terrain.heightAt(s.x, s.z);
-      r.root.position.set(s.x, y + (s.moving ? Math.abs(Math.sin(sim.t * 8 + r.phase)) * 0.05 : 0), s.z);
+      let r = this.stock.get(s.id);
+      if (r && r.young !== s.young) { this.scene.remove(r.root); r.root.traverse((o) => o.geometry?.dispose()); r = null; } // grown up: redrawn full size
+      if (!r) { r = MAKE[s.kind](s); this.scene.add(r.root); this.stock.set(s.id, r); r.last = [s.x, s.z]; r.young = s.young; }
+      // out with a villager (ridden, at the plough) the sim moves it with him; judge movement from its position
+      const moving = s.out ? Math.hypot(s.x - r.last[0], s.z - r.last[1]) > 0.002 : s.moving;
+      r.last[0] = s.x; r.last[1] = s.z;
+      const y = sim.groundY(s.x, s.z);
+      r.root.position.set(s.x, y + (moving ? Math.abs(Math.sin(sim.t * 8 + r.phase)) * 0.05 : 0), s.z);
       r.root.rotation.y = s.heading;
-      r.body.rotation.x = !s.moving && Math.sin(sim.t * 0.4 + r.phase) > 0 ? 0.18 : 0;
+      // standing still: hens peck in quick dips, the others graze head down now and then (not while out working)
+      r.body.rotation.x = moving || s.out ? 0 : s.kind === 'hen' ? Math.max(0, Math.sin(sim.t * 9 + r.phase * 3)) * 0.5 * (Math.sin(sim.t * 0.7 + r.phase) > 0) : Math.sin(sim.t * 0.4 + r.phase) > 0 ? 0.18 : 0;
+      if (r.legs) {
+        const ridden = s.out === 'ride';
+        if (moving) r.phase += dt * (ridden ? 15 : 6);
+        r.legs.forEach((L, i) => { L.rotation.x = moving ? Math.sin(r.phase + (i % 2 ? Math.PI : 0) + (i > 1 ? 1.2 : 0)) * (ridden ? 0.7 : 0.4) : 0; });
+        r.saddle.visible = !!s.out;
+        r.tether.visible = s.out === 'tether';
+      }
+      if (r.plough) r.plough.visible = s.out === 'plow';
     }
-    for (const [id, r] of this.sheep) if (!flock.has(id)) { this.scene.remove(r.root); this.sheep.delete(id); } // slaughtered
+    for (const [id, r] of this.stock) if (!flock.has(id)) { this.scene.remove(r.root); r.body.geometry.dispose(); this.stock.delete(id); } // slaughtered
     for (const b of sim.boats) {
       let r = this.boats.get(b.id);
       if (!r) { r = makeBoat(); this.scene.add(r.root); this.boats.set(b.id, r); }

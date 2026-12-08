@@ -6,10 +6,10 @@ import { Roads, ROAD_WEAR } from './roads.js';
 import { Pathfinder } from './pathfind.js';
 import {
   DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F, PRODUCER,
-  AGE, MAX_POP, stageOf,
+  AGE, MAX_POP, HERDS, YIELD, OXEN, stageOf,
 } from './defs.js';
 import { updateVillager, abortTask } from './villagers.js';
-import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
+import { initAnimals, updateAnimals, spawnStock } from './animals.js';
 import { FamilyLife } from './family.js';
 
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
@@ -17,7 +17,6 @@ const NN = N * N;
 const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
 // builder-seconds multiplier so work can be watched: house work 4 * mean STAGE_WORK 1.12 * 20 / 3 builders = ~30 s per stage
 const BUILD_PACE = 20;
-const PEN_CAP = 8; // sheep per pen from breeding
 const ROAD_SHY = 0.1; // each child or wife in the village makes a road arrival this much rarer
 const FEED_FIRST_POP = 10; // workers before a hungry village puts food jobs ahead of building
 
@@ -40,8 +39,10 @@ export class Sim {
     this.bridgeH = new Float32Array(NN).fill(NaN);
     this.extraCost = new Float32Array(NN);
     this.pf = new Pathfinder((k) => this.costAt(k));
-    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0 };
+    this.noPath = new Map(); // start cell * NN + target cell -> sim time until which findPath refuses it
+    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0, honey: 0 };
     this.sales = 0; // food moved from shop counters into the store by villagers' errands
+    this.made = {}; // livestock products so far: eggs, milk, honey, and each slaughter's cut and hides
     this.buildings = [];
     this.villagers = [];
     this.fields = [];
@@ -104,9 +105,17 @@ export class Sim {
     return h;
   }
 
+  // A failed search floods the whole map, so the same start and target cells are not searched again for a day
+  // (a villager whose home door is walled in retried all night, every 1.5 s).
   findPath(sx, sz, tx, tz) {
+    const key = this.terrain.cellOf(sx, sz) * NN + this.terrain.cellOf(tx, tz);
+    if (this.noPath.get(key) > this.t) return null;
     const cells = this.pf.find(sx, sz, tx, tz);
-    if (!cells) return null;
+    if (!cells) {
+      if (this.noPath.size > 4096) this.noPath.clear();
+      this.noPath.set(key, this.t + DAY);
+      return null;
+    }
     const pts = [[sx, sz]];
     for (let i = 1; i < cells.length - 1; i++) pts.push(this.terrain.cellCenter(cells[i]));
     pts.push([tx, tz]);
@@ -161,7 +170,7 @@ export class Sim {
       for (const k of cells) {
         if (block) this.occ[k] = b.id;
         else this.reserved[k] = this.reserved[k] || 2;
-        if (type === 'pen') this.extraCost[k] = 3;
+        if (HERDS[type]) this.extraCost[k] = 3;
       }
       this.clearTrees(x, z, Math.hypot(b.w, b.d) / 2 + 4, b);
     }
@@ -256,7 +265,9 @@ export class Sim {
     else this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, b.type !== 'house');
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
     if (b.model === 'farm') this.makeFieldsLive(b);
-    if (b.model === 'pen') spawnSheep(this, b);
+    if (HERDS[b.model]) spawnStock(this, b, HERDS[b.model].start);
+    const byre = this.complete('byre');
+    if ((b.model === 'byre' || b.model === 'farm') && byre && !byre.oxen && this.complete('farm')) { byre.oxen = OXEN; spawnStock(this, byre, OXEN, false, 'ox'); }
     if (b.type === 'butcher' || b.type === 'bakery') b.stock = 0;
     if (b.type === 'market') for (const k of b.cells) this.roads.cobble[k] = 1;
     if (b.ring) this.applyRing(b);
@@ -325,9 +336,12 @@ export class Sim {
       wear += this.roads.wear[k];
     }
     if (hi - lo > (def.w > 11 ? 4.5 : 3.2) || lo < 0.5) return null;
-    const door = this.toWorld({ x, z, rot }, 0, def.d / 2 + 1.5);
-    const dk = T.cellOf(door[0], door[1]);
-    if (dk < 0 || this.occ[dk] || this.room[dk] || T.water[dk]) return null;
+    // the door and the cell beyond it must be open, or a building in front can leave it reachable only diagonally
+    for (const out of [1.5, 3.5]) {
+      const door = this.toWorld({ x, z, rot }, 0, def.d / 2 + out);
+      const dk = T.cellOf(door[0], door[1]);
+      if (dk < 0 || this.occ[dk] || this.room[dk] || T.water[dk]) return null;
+    }
     if (variant !== undefined && !this.roomFree({ x, z, rot, w: def.w, d: def.d, y: (lo + hi) / 2, variant })) return null;
     const trees = this.treesNear(x, z, Math.max(def.w, def.d) / 2 + 1).filter((t) => t.state === 'standing').length;
     return { range: hi - lo, wear, trees, h: (lo + hi) / 2 };
@@ -338,7 +352,7 @@ export class Sim {
     const P = this.villagers.length;
     const maxR = clamp(24 + P * 2.4, 28, 150);
     const chapel = def.site === 'grave' && (this.complete('church') || this.complete('chapel'));
-    const c = chapel || this.center;
+    const c = chapel || (def.near && this.complete(def.near)) || this.center;
     const T = this.terrain;
     let best = null, bs = Infinity;
     const shore = def.site === 'shore' ? this.shoreCells(c, 120) : null;
@@ -684,7 +698,10 @@ export class Sim {
     // shopkeepers (one more each in a big village) sit outside the food quota: they only turn meat and grain into food
     add('butcher', this.complete('butcher') ? 1 + (P >= 30) : 0);
     add('baker', this.complete('bakery') ? 1 + (P >= 30) : 0);
+    const herds = this.buildings.filter((b) => b.stage === 5 && YIELD[b.model]).length;
+    // the herder leads: a day's eggs, milk and honey outweigh any other food job's day
     const foodSlots = [
+      ['herder', herds ? 1 + (P >= 30 && herds >= 3) : 0],
       ['fisher', docks * 2],
       ['farmer', season === 3 ? 0 : season === 1 ? Math.ceil(fields / 2) : fields],
       ['hunter', P >= 3 ? 1 + (P >= 16) : 0],
@@ -758,9 +775,9 @@ export class Sim {
     const P = this.villagers.length;
     const mouths = P - this.children().length * 0.5; // children eat half
     this.res.food -= mouths * 0.8 * (this.harsh ? 1.5 : 1); // 0.4 per 28 s day, kept per sim-second at the 56 s day
-    // an empty store is topped up from raw meat and grain, then from the shop counters, before anyone goes hungry
+    // an empty store is topped up from raw meat, grain and honey, then from the shop counters, before anyone goes hungry
     const shops = [this.complete('butcher'), this.complete('bakery')].filter(Boolean);
-    for (const [o, k] of [[this.res, 'meat'], [this.res, 'grain'], ...shops.map((b) => [b, 'stock'])]) {
+    for (const [o, k] of [[this.res, 'meat'], [this.res, 'grain'], [this.res, 'honey'], ...shops.map((b) => [b, 'stock'])]) {
       if (this.res.food >= 0) break;
       const n = Math.min(o[k] || 0, -this.res.food);
       if (n > 0) { o[k] -= n; this.res.food += n; }
@@ -778,8 +795,12 @@ export class Sim {
     });
     this.arrivals();
     this.familyDaily();
-    // sheep breed in spring
-    if (this.seasonIndex() === 0) for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < PEN_CAP && this.rng() < 0.5) spawnSheep(this, pen, 1);
+    // young stock grows up after a year; livestock breeds in spring, only in a herd with an adult
+    for (const a of this.livestock) if (a.young && this.t - a.born >= YEAR) a.young = false;
+    if (this.seasonIndex() === 0) for (const b of this.buildings) {
+      const h = b.stage === 5 && HERDS[b.model];
+      if (h && b.herd < h.cap && this.livestock.some((a) => a.yard === b.id && a.kind === h.kind && !a.young) && this.rng() < h.p) spawnStock(this, b, Math.min(h.litter, h.cap - b.herd), true);
+    }
     if (this.festival > 0) this.festival--;
   }
 

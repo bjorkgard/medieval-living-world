@@ -29,7 +29,7 @@ npm run smoke    # optional: drives headless Chrome over CDP at 5x for 15 min (n
   Day/night cycle, weather (rain, snow, cloud), snow cover, autumn colours, bare winter trees.
 - Villagers (agent-based): builders, woodcutters (fell trees, leave stumps, replant), sawyers, quarriers,
   smiths (glowing forge, sparks), fishers (rowing boats), hunters (deer), farmers (plough, sow, harvest),
-  shepherds. They carry visible loads and go home at night.
+  shepherds, herders. They carry visible loads and go home at night.
 - Buildings go up in stages (stakes → foundation → frame → walls → roof) using delivered materials.
   Population milestones unlock sawpit, fishing hut, farm & barn, well, smithy, sheep pen, chapel,
   sawmill, windmill, tavern, market, palisade, stone church, keep and finally a stone wall.
@@ -47,13 +47,18 @@ npm run smoke    # optional: drives headless Chrome over CDP at 5x for 15 min (n
 - **Tannery** (from 10, needs the butcher): hides → leather. **Weaver** (from 14, needs a sheep pen): shepherds
   also gather wool, 2 wool → 1 cloth. **Brewery** (from 16, needs the bakery): grain → ale, delivered to the
   tavern, where villagers stop for a drink in the evening.
+- **Livestock**: a **hen coop** (from 5), **pigsty** (from 9), **byre and pasture** (from 10) and **beehives** (from 12,
+  beside the farm's fields). One herder (two in a big village) goes round once a day: eggs from the coop and milk at
+  the byre go into the food store, as does honey until the brewery stands; then honey is brewed into mead (ale)
+  first, which leaves the grain for the baker. Animals breed in spring (pigs fastest, two a litter); the butcher takes
+  a pig above four for pork and a cow above four for beef and two hides. Bees fly round the hives by day, not in winter.
 - The keep needs leather and the stone church needs cloth, but only once the tannery / weaver is finished, so
   neither can stall waiting for a trade that does not exist yet.
 
 ## Automation hook
 
 `window.__world` returns `{ year, season, day, population, buildings: [{ type, stage }], felledTrees,
-roadCells, resources }` (resources include meat, grain, hides, leather, wool, cloth, ale). Stage is one of `staked | foundation | frame | walls | roof | complete`;
+roadCells, resources }` (resources include meat, grain, hides, leather, wool, cloth, ale, honey). Stage is one of `staked | foundation | frame | walls | roof | complete`;
 the starting tent and stockpile carry `initial: true`. Speed buttons have `data-speed="0|1|2|5"`.
 
 ## Layout
