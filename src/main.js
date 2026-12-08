@@ -26,6 +26,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false; // redrawn every 2nd frame in frame(): the shadow pass is about half the triangles
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 document.getElementById('app').appendChild(renderer.domElement);
@@ -141,10 +142,17 @@ let uiT = 0;
 const windState = { dir: 0.7, speed: 0.4 };
 const camTarget = new THREE.Vector3();
 
+const FRAME_MS = 1000 / 60; // cap: high-refresh screens would otherwise draw 120-144 fps
+let drawn = 0, pace = last;
+
 function frame(now) {
   requestAnimationFrame(frame);
+  const elapsed = now - pace;
+  if (elapsed < FRAME_MS - 1) return; // 1 ms slack so a 60 Hz screen's vsync jitter never drops a frame
+  pace = elapsed >= FRAME_MS ? now - (elapsed % FRAME_MS) : now; // carry the remainder so 144 Hz averages 60
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+  renderer.shadowMap.needsUpdate = (drawn++ & 1) === 0;
   time += dt;
   // sim in fixed-ish substeps
   let simDt = dt * speed;
