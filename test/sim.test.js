@@ -256,8 +256,17 @@ for (const seed of TRADE_SEEDS) {
   });
 
   test(`horses seed ${seed}: villagers take leisure rides`, () => {
-    const { rides } = tradeRun(seed);
-    assert.ok(rides.leisure.size > 0, `leisure rides ${rides.leisure.size}`);
+    // Not "by 12000 s": a stable finished in winter has no leisure rides until spring. Own sim, so the cached run stays untouched.
+    const sim = createSimulation(seed);
+    const dt = 0.1;
+    let open = 0; // seconds since the stable was complete in which a ride is allowed (not winter, no hunger, food in stock)
+    let rode = false;
+    for (let t = 0; t < 20000 && !rode && open < SEASON; t += dt) {
+      sim.update(dt);
+      if (sim.complete('stable') && sim.seasonIndex() !== 3 && !sim.hunger && sim.res.food >= sim.villagers.length * 1.5) open += dt;
+      rode = sim.villagers.some((v) => v.task?.ride === 'leisure' && v.mount?.out === 'ride');
+    }
+    assert.ok(rode, `no leisure ride after the stable stood ${open.toFixed(0)} ride-allowed s (t=${sim.t.toFixed(0)}, stable ${!!sim.complete('stable')})`);
   });
 
   test(`oxen seed ${seed}: two oxen stand at the byre and pull the plough`, () => {
