@@ -645,6 +645,9 @@ export class Sim {
     add('tanner', this.complete('tannery') ? 1 : 0);
     add('weaver', this.complete('weaver') ? 1 : 0);
     add('brewer', this.complete('brewery') ? 1 : 0);
+    // shopkeepers (one more each in a big village) sit outside the food quota: they only turn meat and grain into food
+    add('butcher', this.complete('butcher') ? 1 + (P >= 30) : 0);
+    add('baker', this.complete('bakery') ? 1 + (P >= 30) : 0);
     const foodSlots = [
       ['fisher', docks * 2],
       ['farmer', season === 3 ? 0 : season === 1 ? Math.ceil(fields / 2) : fields],
@@ -652,9 +655,6 @@ export class Sim {
       ['shepherd', pens],
     ];
     if (this.complete('weaver')) foodSlots.unshift(foodSlots.pop()); // the weaver lives on the shepherd's wool
-    // shopkeepers go first so the food quota never squeezes them out; one more each in a big village
-    if (this.complete('bakery')) foodSlots.unshift(['baker', 1 + (P >= 30)]);
-    if (this.complete('butcher')) foodSlots.unshift(['butcher', 1 + (P >= 30)]);
     let foodWant = Math.ceil(P / 2.6) + (foodLow ? 2 : 0);
     for (const [job, slots] of foodSlots) {
       const n = Math.min(slots, foodWant);
@@ -714,6 +714,13 @@ export class Sim {
   daily() {
     const P = this.villagers.length;
     this.res.food -= P * 0.8 * (this.harsh ? 1.5 : 1); // 0.4 per 28 s day, kept per sim-second at the 56 s day
+    // an empty store is topped up from raw meat and grain, then from the shop counters, before anyone goes hungry
+    const shops = [this.complete('butcher'), this.complete('bakery')].filter(Boolean);
+    for (const [o, k] of [[this.res, 'meat'], [this.res, 'grain'], ...shops.map((b) => [b, 'stock'])]) {
+      if (this.res.food >= 0) break;
+      const n = Math.min(o[k] || 0, -this.res.food);
+      if (n > 0) { o[k] -= n; this.res.food += n; }
+    }
     if (this.res.food < 0) {
       this.res.food = 0;
       if (!this.hunger) this.addLog('The food stores are empty – the village goes hungry.', true);
