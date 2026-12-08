@@ -594,3 +594,20 @@ test('family: children at the playfield swing, seesaw, dig or run, never sit as 
   assert.ok(!anims.has('fish'), `anims ${[...anims]}`);
   for (const a of ['swing', 'seesaw', 'run']) assert.ok(anims.has(a), `${a} seen (${[...anims]})`);
 });
+
+test('family: teens never camp in winter, and a hike is home before winter starts', () => {
+  const sim = village(12);
+  for (const v of sim.villagers.slice(2, 6)) v.age = 3;
+  sim.frng = () => 0; // every day rolls a hike
+  const starts = [];
+  for (let day = 0; day < 4 * 9; day++) {
+    sim.t = day * DAY + DAY * 0.3;
+    sim.hike = null;
+    for (const v of sim.villagers) v.hike = 0;
+    sim.planHike();
+    if (sim.hike) starts.push({ t: sim.t, until: sim.hike.until });
+  }
+  const winter = (x) => Math.floor(x / SEASON) % 4 === 3;
+  assert.ok(starts.length > 20, `hikes planned outside winter: ${starts.length}`);
+  for (const h of starts) assert.ok(!winter(h.t) && !winter(h.until), `hike at day ${h.t / DAY | 0} runs into winter`);
+});
