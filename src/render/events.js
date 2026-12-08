@@ -1,10 +1,14 @@
 // Village events drawn outside the villagers (sim events.js): the giant turnip, the bee swarm, the light of the
-// torches carried against the wolf or on a night search, and a burning building's flames and smoke. The comet is in
-// sky.js; event animals are drawn with the livestock; a burnt ruin with the buildings.
+// torches carried against the wolf or on a night search, a burning building's flames and smoke, the stocks with the
+// mud on the robber (and in flight), and Robin Hood's gift sacks and feast fire. The comet is in sky.js; event
+// animals are drawn with the livestock; a burnt ruin with the buildings.
 import * as THREE from 'three';
 import { Kit, MATS } from './kit.js';
 
-const SWARM_N = 120, TORCH_N = 6;
+const SWARM_N = 120, TORCH_N = 6, MUD_FLY = 0.5;
+// Mud on the board and on the robber (stocks frame: z ahead of him, y up), shown one by one as he gets dirtier.
+const MUD = [[0.05, 1.47, 0.56], [-0.1, 1.38, 0.66], [0.12, 1.3, 0.66], [0.42, 1.25, 0.52], [-0.44, 1.2, 0.52], [0.25, 1.12, 0.51], [-0.25, 1.3, 0.51],
+  [0.6, 1.3, 0.51], [-0.62, 1.12, 0.51], [0, 1.22, 0.25], [0.12, 1.18, 0.05], [-0.1, 1.25, 0.35], [0.15, 0.8, 0], [-0.12, 0.5, 0.05]];
 // Flame spots along the ridge and down the slopes (fractions of w and d, then of the ridge height), so they burn
 // above the roof rather than hidden inside it.
 const FLAMES = [[-0.3, 0, 1], [-0.05, 0, 1], [0.2, 0, 1], [0.3, -0.25, 0.75], [-0.2, 0.25, 0.75]];
@@ -31,6 +35,75 @@ export class EventsView {
     this.swarm.frustumCulled = false;
     this.swarm.visible = false;
     scene.add(this.swarm);
+    // the stocks: two posts, the hinged board with holes for head and hands, a sill
+    const S = new Kit(), wood = { color: 0x6a5034 };
+    for (const x of [-0.85, 0.85]) S.box(P, 0.14, 1.5, 0.14, x, 0.75, 0.45, wood);
+    S.box(P, 1.9, 0.34, 0.1, 0, 1.22, 0.45, { color: 0x7a5c3c }); // at his neck: head and hands come out in front
+    S.box(P, 1.9, 0.12, 0.3, 0, 0.06, 0.45, wood);
+    this.stocks = S.build();
+    const mudGeo = new THREE.SphereGeometry(0.11, 6, 4), mudMat = new THREE.MeshStandardMaterial({ color: 0x3e2c1a, roughness: 1 });
+    this.mud = MUD.map(([x, y, z], i) => { const m = new THREE.Mesh(mudGeo, mudMat); m.position.set(x, y, z); m.scale.set(1.3, 1, i % 3 ? 0.6 : 0.9); this.stocks.add(m); return m; });
+    this.stocks.visible = false;
+    scene.add(this.stocks);
+    this.flying = Array.from({ length: 4 }, () => { const m = new THREE.Mesh(mudGeo, mudMat); m.visible = false; scene.add(m); return m; });
+    this.splat = new WeakSet();
+    // Robin Hood's gift sacks by the feast
+    const G = new Kit();
+    for (const [x, y, z, r] of [[0, 0.28, 0, 0.3], [0.5, 0.26, 0.15, 0.28], [0.2, 0.25, 0.5, 0.27], [0.25, 0.65, 0.2, 0.26]]) G.ball(P, r, x, y, z, { color: 0xc8b088, sy: 1.2, detail: 1 });
+    this.sacks = G.build();
+    this.sacks.visible = false;
+    scene.add(this.sacks);
+    this.feast = null; // the feast fire's emitter and light, while it burns
+  }
+
+  // The stocks while a robber stands in them; dirt shows as mud blobs; a thrown handful flies in an arc and splats.
+  updateStocks(time) {
+    const sim = this.sim, s = sim.pillory, on = !!s && s.phase === 'locked';
+    this.stocks.visible = on;
+    for (const m of this.flying) m.visible = false;
+    if (!on) return;
+    this.stocks.position.set(s.x, sim.groundY(s.x, s.z), s.z);
+    this.stocks.rotation.y = s.rot;
+    const n = Math.ceil(s.dirt * MUD.length);
+    this.mud.forEach((m, i) => { m.visible = i < n; });
+    const hx = s.x + Math.sin(s.rot) * 0.6, hz = s.z + Math.cos(s.rot) * 0.6, hy = this.stocks.position.y + 1.35; // his face
+    s.throws.slice(-this.flying.length).forEach((th, i) => {
+      const k = (sim.t - th.t) / MUD_FLY;
+      if (k >= 1) {
+        if (!this.splat.has(th)) { // a splat of brown on the hit
+          this.splat.add(th);
+          for (let j = 0; j < 10; j++) this.effects.smoke.spawn(hx, hy, hz, (Math.random() - 0.5) * 2, Math.random() * 1.2, (Math.random() - 0.5) * 2, 0.4 + Math.random() * 0.3, 0.35, 0.15, 1, 0.24, 0.16, 0.08);
+        }
+        return;
+      }
+      const m = this.flying[i], y0 = sim.groundY(th.x, th.z) + 1.7;
+      m.visible = true;
+      m.position.set(th.x + (hx - th.x) * k, y0 + (hy - y0) * k + Math.sin(k * Math.PI) * 1.2, th.z + (hz - th.z) * k);
+    });
+    void time;
+  }
+
+  // Robin Hood's feast: the gift sacks on the ground and, where the centre is the market (no campfire there), a fire.
+  updateFeast(e) {
+    const sim = this.sim, fx = this.effects, on = e?.kind === 'robin' && (e.phase === 'feast' || e.phase === 'out');
+    const m = on && sim.complete('market');
+    if (this.feast && (!m || this.feast.id !== e.id)) {
+      fx.emitters = fx.emitters.filter((x) => x !== this.feast.em);
+      const i = fx.lightAnchors.indexOf(this.feast.light);
+      if (i >= 0) fx.lightAnchors.splice(i, 1);
+      this.feast = null;
+    }
+    if (m && !this.feast) {
+      const p = [m.x, sim.groundY(m.x, m.z) + 0.2, m.z];
+      this.feast = { id: e.id, em: { kind: 'fire', p, acc: 0 }, light: { p: [p[0], p[1] + 1, p[2]], color: new THREE.Color(0xffa040), kind: 'fire' } };
+      fx.emitters.push(this.feast.em);
+      fx.lightAnchors.unshift(this.feast.light);
+    }
+    this.sacks.visible = on;
+    if (on) {
+      const c = m || sim.campfire;
+      this.sacks.position.set(c.x + 1.6, sim.groundY(c.x + 1.6, c.z - 1.6), c.z - 1.6);
+    }
   }
 
   // Flames and dark smoke over the roof, scaled by the fire's strength; once it is out (or the building lost) no new
@@ -76,6 +149,8 @@ export class EventsView {
     const L = this.effects.lightAnchors;
     for (const t of this.torches) { const i = L.indexOf(t); if (i >= 0) L.splice(i, 1); }
     this.updateFire(e?.kind === 'fire' ? e : null);
+    this.updateStocks(time);
+    this.updateFeast(e);
     if (e) {
       let n = 0;
       for (const v of sim.villagers) {

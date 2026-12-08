@@ -1,9 +1,10 @@
 // Rare village events: a comet, a giant turnip, pilgrims, a minstrel, a bee swarm, an escaped pig or cow, a wolf at
-// the pen, the tax collector, a knight errant, a child lost in the forest, a fire. At most one plays at a time;
-// it pulls villagers off their work into event tasks, and sim.focus() tells the camera where to look.
+// the pen, the tax collector, a knight errant, a child lost in the forest, a fire, a robber, Robin Hood. At most one
+// plays at a time; it pulls villagers off their work into event tasks, and sim.focus() tells the camera where to look.
+// A caught robber outlives his event: he stands in the stocks (sim.pillory) for days while normal life goes on.
 // Methods mixed into Sim (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
 import { mulberry32, pick } from '../core/rng.js';
-import { DAY, SEASON, HERDS, stageOf } from './defs.js';
+import { DAY, SEASON, HERDS, TRADE_CAP, stageOf } from './defs.js';
 import { abortTask, runAction, go, walk, work, doit, task, WEDDING, FUNERAL } from './villagers.js';
 
 // ---------- rarity: all in one place ----------
@@ -658,6 +659,13 @@ const KINDS = {
       if (e.phase === 'reunion' && (kid || v.id === e.finder || e.family.includes(v.id))) return task([work(REUNION_T, kid ? 'wave' : 'dance'), doit(() => { e.done.add(v.id); })]);
       return null;
     },
+    // cut off (a wedding, a funeral, the limit) before the child is back: it walks home rather than living on out there
+    end(sim, e) {
+      const kid = sim.villager(e.child);
+      if (!kid || e.back) return;
+      kid.task = task([go(...spot(sim, ...e.home, 0.5, 1.5))]);
+      kid.wait = 0;
+    },
     log: [(e) => `${e.name} wanders off towards the trees.`, (e) => (e.finder ? `${e.name} is home safe, and the family hugs the finder.` : `${e.name} finds the way home alone, to tears and hugs.`)],
   },
 
@@ -692,7 +700,7 @@ const KINDS = {
       if (!b) return true;
       if (e.outcome) return since > AFTER_T;
       const wet = sim.weather.kind === 'rain' ? sim.weather.precip : 0;
-      e.str = Math.min(FIRE_MAX, e.str + dt * (FIRE_GROW * (1 - wet) - RAIN_DOUSE * wet));
+      e.str = e.fierce ? FIRE_MAX : Math.min(FIRE_MAX, e.str + dt * (FIRE_GROW * (1 - wet) - RAIN_DOUSE * wet)); // fierce: no bucket or rain wins (tests, smoke)
       if (e.phase === 'burn' && since > FIRE_SPOT) { // smoke is seen: everyone runs for buckets
         sim.setPhase(e, 'line');
         for (const id of e.crew) sim.pullIn(sim.villager(id), e);
@@ -721,6 +729,132 @@ const KINDS = {
     end(sim, e) { const b = sim.byId(e.b); if (b && !e.outcome) douse(sim, e, b, 'saved'); }, // cut off: the rest put it out
     log: [(e) => `Fire! The ${e.label} is burning. Everyone runs for buckets.`, (e) => (e.outcome === 'lost' ? `The ${e.label} has burnt down. It must be built again.` : `The fire at the ${e.label} is out. It needs a new roof.`)],
   },
+
+  // At dusk a hooded robber crouches at the forest edge until it is dark enough, sneaks to a shop counter (or the
+  // food store) and grabs a sack. Seen, he
+  // runs; villagers (woken if need be) chase him with torches like a runaway animal, catch him and take the goods
+  // back, and lead him to the stocks in the centre. The event ends there; he stays in the stocks for 2-3 days
+  // (sim.pillory), passers-by throw mud at him, then he is let go and slinks back into the forest.
+  robber: {
+    limit: DAY * 1.2,
+    view: { dist: 20, pitch: 0.5 },
+    hours: [0.62, 0.7], // he waits in the trees for the dark: a night is shorter than the chase, so it starts at once
+    ok: (sim) => !sim.pillory,
+    start(sim, e) {
+      const shops = ['butcher', 'bakery'].map((m) => sim.complete(m)).filter((b) => b && b.stock >= 1);
+      const target = shops.length ? pick(sim.erng, shops) : sim.sinkOf('food');
+      if (!target) return false;
+      const [dx, dz] = sim.doorOf(target), lair = forestSpot(sim, dx, dz, ROB_R[0], ROB_R[1]);
+      if (!lair) return false;
+      const p = visitor(sim, 'robber', lair[0], lair[1], { dress: 0x3b3833, hood: 0x1e1c1a, speed: ROB_SNEAK });
+      const c = centre(sim), stocks = spot(sim, c.x, c.z, 4, 6);
+      const path = sim.findPath(...lair, dx, dz);
+      let len = 0;
+      for (let i = 1; i < path.length; i++) len += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+      const lurk = Math.max(0, (ROB_AT - sim.dayFrac()) * DAY - len / ROB_SNEAK); // at the door when it is dark
+      Object.assign(e, { target: target.id, door: [dx, dz], lair, stocks, lurk, x: p.x, z: p.z, beast: p, cx: dx, cz: dz, act: null, jink: 0, dives: 0, fell: new Map(), catcher: 0, loot: null, phase: 'sneak' });
+      e.back = () => [go(stocks[0] + 1, stocks[1]), doit(() => { e.home = true; })]; // led to the stocks
+    },
+    tick(sim, e, dt) {
+      const p = e.beast;
+      if (e.phase === 'sneak' || e.phase === 'steal') {
+        e.x = p.x; e.z = p.z;
+        if (!allAt(sim, e)) return false;
+        if (e.phase === 'sneak') { sim.setPhase(e, 'steal'); return false; }
+        sim.addLog('Thief! A robber runs off with a sack. The villagers give chase.', true);
+        sim.setPhase(e, 'chase');
+        Object.assign(p, { task: null, speed: ROB_RUN });
+        e.act = go(p.x, p.z);
+        const chasers = near(sim.villagers.filter((v) => able(v) && !v.inBoat && stage(v) === 'adult'), p.x, p.z).slice(0, CHASERS);
+        for (const v of chasers) sim.pullIn(v, e); // woken if asleep, like the wolf's defenders
+        return false;
+      }
+      if (e.phase === 'stocks') { e.x = e.stocks[0]; e.z = e.stocks[1]; return e.t - e.phaseT > STOCKS_SHOW; }
+      if (e.phase === 'lead') giveBack(sim, e);
+      if (chase(sim, e, dt)) { lock(sim, e); sim.setPhase(e, 'stocks', true); }
+      return false;
+    },
+    visit(sim, p, e) {
+      if (e.phase === 'sneak') return task([work(e.lurk, 'kneel', null, e.door), go(...e.door), arrive(p, e)]);
+      if (e.phase === 'steal') return task([work(STEAL_T, 'kneel', null, e.door), doit(() => steal(sim, e)), arrive(p, e)]);
+      return null; // the chase moves him
+    },
+    task(sim, v, e) {
+      const t = chaseTask(sim, v, e);
+      if (t && (sim.isNight() || sim.dayFrac() > 0.74)) t.actions.unshift(doit(() => { v.tool = 'torch'; }));
+      return t;
+    },
+    // cut off early (the time limit): he is caught all the same, the goods go back and he goes in the stocks
+    end(sim, e) { if (sim.pillory?.id !== e.id) { giveBack(sim, e); lock(sim, e); } },
+    log: ['A hooded figure creeps out of the forest towards the village...', 'The robber is locked in the stocks in the centre.'],
+  },
+
+  // Not in winter, early: Robin Hood and his merry men walk out of the forest with sacks of gifts (food, grain, hides,
+  // cloth). The village feasts with them round the fire in the centre: a ring dance, one of the men plays the lute.
+  // After the feast the band walks back into the forest and is gone.
+  robin: {
+    limit: DAY * 1.6,
+    view: { dist: 22, pitch: 0.5 },
+    hours: [0.23, 0.3], // a long walk in: the feast falls in the late afternoon
+    ok: (sim) => sim.seasonIndex() !== 3,
+    start(sim, e) {
+      const c = centre(sim), wood = forestSpot(sim, c.x, c.z, ...BAND_R);
+      if (!wood) return false;
+      const n = BAND[0] + Math.floor(sim.erng() * (BAND[1] - BAND[0] + 1));
+      const at = (i) => [wood[0] + (sim.erng() - 0.5) * 2, wood[1] + (sim.erng() - 0.5) * 2, i * 0.7]; // in single file
+      const [rx, rz] = at(0);
+      visitor(sim, 'robin', rx, rz, { dress: 0x3f6b2a, hood: 0x2f5a22, tool: 'bow', speed: BAND_SPEED });
+      for (let i = 1; i <= n; i++) {
+        const [x, z, wait] = at(i);
+        visitor(sim, 'merry', x, z, { dress: MERRY[i % MERRY.length], hood: i % 2 ? 0x4a5a2a : undefined, load: i === 1 ? 'lute' : 'sack', speed: BAND_SPEED, wait });
+      }
+      Object.assign(e, { wood, x: rx, z: rz, gifts: { ...GIFTS }, phase: 'in' });
+    },
+    tick(sim, e) {
+      const lead = sim.visitors[0];
+      if (!lead) return true;
+      e.x = lead.x; e.z = lead.z;
+      if (!allAt(sim, e)) return false;
+      if (e.phase === 'in') {
+        for (const k in e.gifts) { // trade goods only up to the store limit (the rest is left with the band)
+          if (k !== 'food') e.gifts[k] = Math.max(0, Math.min(e.gifts[k], Math.floor(TRADE_CAP - sim.res[k])));
+          sim.res[k] += e.gifts[k];
+        }
+        const given = Object.entries(e.gifts).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`);
+        sim.addLog(`Robin Hood gives the village ${given.slice(0, -1).join(', ')} and ${given.at(-1)}. A feast!`);
+        sim.setPhase(e, 'feast');
+        const c = centre(sim);
+        for (const v of sim.villagers) if (free(sim, v) && !v.ev && Math.hypot(v.x - c.x, v.z - c.z) < FEAST_R) sim.pullIn(v, e, true); // jobs finished first
+      } else if (e.phase === 'feast') sim.setPhase(e, 'out', true);
+      else return true;
+      return false;
+    },
+    visit(sim, p, e) {
+      const t = KINDS.robin.walk(sim, p, e);
+      if (p.kind === 'robin') t.actions.unshift(doit(() => { p.tool = 'bow'; })); // he never puts his bow down
+      return t;
+    },
+    walk(sim, p, e) {
+      const c = centre(sim), i = sim.visitors.indexOf(p), n = sim.visitors.length;
+      if (e.phase === 'in') return task([go(...spot(sim, c.x, c.z, 2, 3.5)), doit(() => { if (p.load === 'sack') p.load = null; }), arrive(p, e)]); // the sacks go on the pile
+      if (e.phase === 'feast') {
+        if (p.load === 'lute') return task([work(FEAST_T, 'lute', null, [c.x, c.z]), arrive(p, e)]);
+        const step = work(FEAST_T, 'dance', p.kind === 'robin' ? 'bow' : null, null, (dt) => { // round the fire, in the villagers' ring
+          const a = e.t * 0.25 + (i / n) * Math.PI * 2;
+          stepToward(sim, p, c.x + Math.sin(a) * 3.2, c.z + Math.cos(a) * 3.2, 1.4, dt);
+        });
+        return task([step, arrive(p, e)]);
+      }
+      return task([go(...e.wood), arrive(p, e)]);
+    },
+    // the wedding feast's ring dance round the centre, a turn at a time, until the feast is over
+    task(sim, v, e) {
+      if (e.phase !== 'feast') return null;
+      const c = centre(sim), a = sim.erng() * Math.PI * 2, r = 4.5 + sim.erng() * 3.5;
+      return task([go(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r), work(6 + sim.erng() * 4, 'dance', null, [c.x, c.z])]);
+    },
+    log: ['Robin Hood and his merry men come out of the forest, laden with gifts!', 'Robin Hood and his men wave farewell and vanish into the forest.'],
+  },
 };
 const TURNIP_GROW = DAY * 0.2, TURNIP_PULL = 8, TURNIP_CREW = 6, TURNIP_FOOD = 30;
 const PRAY_T = 12, PRAY_FOLK = 4, BLESS_GROWTH = 0.15, BLESS_FOOD = 6;
@@ -733,6 +867,11 @@ const MONK_SPEED = 2, ROUTE_BEND = 1.4, PILGRIM_SLACK = 20; // paths run ~1.4x t
 const LOST_R = [35, 75], LOST_FOREST = 0.2, ALARM_T = 6, SEARCHERS = 8, FIND_R = 9, SEARCH_T = DAY * 0.8, REUNION_T = 5;
 const FIRE_START = 0.3, FIRE_GROW = 0.01, FIRE_MAX = 1.5, RAIN_DOUSE = 0.03, BURN_LIMIT = DAY * 1.1, FIRE_SPOT = 3, AFTER_T = 5;
 const LINE_MAX = 12, LINE_GAP = 2.5, LINE_T = 25, BUCKET_T = 0.8, BUCKET_M = 0.3, BUCKET_HIT = 0.05;
+const ROB_R = [20, 50], ROB_AT = 0.8, ROB_SNEAK = 1.8, ROB_RUN = 3, STEAL_T = 3, ROB_SHOP = 4, ROB_STORE = 6, STOCKS_SHOW = 8;
+const STOCKS_T = [DAY * 2, DAY * 3], MUD_R = 16, MUD_GAP = [4, 12], MUD_DIRT = 0.07, STOCKS_LOOK = 20;
+const BAND = [4, 6], BAND_R = [25, 70], BAND_SPEED = 2.4, FEAST_T = DAY * 0.25, FEAST_R = 90;
+const GIFTS = { food: 40, grain: 6, hides: 4, cloth: 3 }; // what Robin's sacks hold
+const MERRY = [0x5a4a2a, 0x4a6a2a, 0x6a5a3a, 0x3a5a2a];
 // What can burn: houses, homes and trades with walls and a roof. Not tents, the stockpile, the well (the water),
 // walk-in yards (animals), docks (boats come with completion), the sawpit or sawmill (a burnt one could not saw the
 // planks for its own rebuild), the hives, bridges or walls.
@@ -777,6 +916,81 @@ function along(path, len, n) {
     out.push([ax + (bx - ax) * f, az + (bz - az) * f]);
   }
   return out;
+}
+
+// The nearest open forest spot r0..r1 from (x, z) with a path to it (rings outward from a random angle), or null.
+function forestSpot(sim, x, z, r0, r1) {
+  const T = sim.terrain, a0 = sim.erng() * Math.PI * 2;
+  for (let r = r0; r <= r1; r += 5) for (let i = 0; i < 12; i++) {
+    const a = a0 + (i / 12) * Math.PI * 2, px = x + Math.sin(a) * r, pz = z + Math.cos(a) * r, k = T.cellOf(px, pz);
+    if (k >= 0 && T.forest[k] > 0.05 && !T.water[k] && !sim.occ[k] && sim.findPath(px, pz, x, z)) return [px, pz];
+  }
+  return null;
+}
+
+// The robber grabs a sack: a few loaves or cuts off a shop counter, else a little food from the store. Bounded.
+function steal(sim, e) {
+  const b = sim.byId(e.target), shop = b && ['butcher', 'bakery'].includes(b.model) && b.stage === 5 && b.stock >= 1; // sold out since: the store
+  const n = shop ? Math.min(ROB_SHOP, Math.floor(b.stock)) : Math.min(ROB_STORE, Math.max(0, Math.floor(sim.res.food)));
+  if (shop) b.stock -= n; else sim.res.food -= n;
+  e.loot = { n, from: shop ? b.id : 0, back: 0 };
+  e.beast.load = 'sack';
+}
+// Caught: the goods go back where they came from (a shop since burnt down: into the store).
+function giveBack(sim, e) {
+  const L = e.loot;
+  if (!L || L.back) return;
+  const b = L.from && sim.byId(L.from);
+  if (b && b.stage === 5) b.stock += L.n; else sim.res.food += L.n;
+  L.back = L.n;
+  e.beast.load = null;
+}
+// Into the stocks: out of the event's visitors into sim.pillory, which outlives the event (updatePillory).
+function lock(sim, e) {
+  const p = e.beast, [x, z] = e.stocks, c = centre(sim);
+  sim.visitors = sim.visitors.filter((o) => o !== p);
+  Object.assign(p, { x, z, task: null, wait: 0, load: null, anim: 'stocks', heading: Math.atan2(c.x - x, c.z - z) });
+  sim.pillory = { id: e.id, p, x, z, rot: p.heading, lair: e.lair, until: sim.t + STOCKS_T[0] + sim.erng() * (STOCKS_T[1] - STOCKS_T[0]), dirt: 0, hits: 0, throws: [], mudT: sim.t + MUD_GAP[1], look: 0, phase: 'locked' };
+}
+// Who may stop to throw mud: out and about, not in an event, not mid-job (the soft-pull rule), not a baby.
+const passer = (sim, v) => free(sim, v) && !v.ev && !v.task?.onAbort && !v.carry && !v.mount && !v.inBoat && !v.task?.mud;
+
+// Once per sim step while the stocks are up: now and then by day a passer-by stops, throws mud and goes on with his
+// day (a plain task, never an event pull); at the end the robber is let go and walks back to the forest, then the
+// stocks go. Never holds up the scheduler.
+function updatePillory(sim, dt) {
+  const s = sim.pillory, p = s.p;
+  p.animT += dt;
+  if (s.phase === 'free') {
+    if (p.task) updateVisitor(sim, p, dt);
+    if (!p.task) sim.pillory = null;
+    return;
+  }
+  p.anim = 'stocks';
+  s.throws = s.throws.filter((th) => sim.t - th.t < 1);
+  if (sim.t >= s.until) {
+    Object.assign(s, { phase: 'free', look: 0 });
+    Object.assign(p, { speed: ROB_SNEAK, task: task([go(...s.lair)]) });
+    sim.addLog('The robber is let out of the stocks and slinks off into the forest.');
+    return;
+  }
+  if (sim.t < s.mudT) return;
+  s.mudT = sim.t + 2; // nobody about: look again soon
+  if (sim.isNight() || sim.gathering()) return;
+  const by = sim.villagers.filter((v) => passer(sim, v) && Math.hypot(v.x - s.x, v.z - s.z) < MUD_R);
+  if (!by.length) return;
+  const v = pick(sim.erng, by), at = [s.x, s.z];
+  s.mudT = sim.t + MUD_GAP[0] + sim.erng() * (MUD_GAP[1] - MUD_GAP[0]);
+  abortTask(sim, v);
+  v.wait = 0;
+  const hit = doit(() => {
+    if (sim.pillory !== s) return;
+    s.dirt = Math.min(1, s.dirt + MUD_DIRT);
+    s.hits++;
+    s.throws.push({ x: v.x, z: v.z, t: sim.t });
+    if (!s.look) s.look = sim.t + STOCKS_LOOK; // the first throw: the camera looks in a while
+  });
+  v.task = { ...task([go(...spot(sim, s.x, s.z, 3, 5)), work(0.8, 'idle', null, at), work(0.45, 'throw', null, at), hit, work(0.6, 'throw', null, at), work(1.5, 'wave', null, at)]), mud: true };
 }
 
 // The fire is out (saved: its roof stage is built again, a short builder job) or the building is lost (a ruin at
@@ -826,6 +1040,7 @@ export const EventLife = {
     this.event = null;
     this.lastEvent = null;
     this.visitors = [];
+    this.pillory = null; // a caught robber in the stocks (outlives his event)
     this.eventKind = null; // chosen, waiting for its hours
     this.nextEventT = this.t + this.eventGap();
   },
@@ -845,6 +1060,7 @@ export const EventLife = {
 
   // Once per sim step: the running event, or a roll for the next one.
   updateEvent(dt) {
+    if (this.pillory) updatePillory(this, dt);
     const e = this.event;
     if (!e) {
       if (this.t < this.nextEventT) return;
@@ -947,6 +1163,8 @@ export const EventLife = {
   focus() {
     const e = this.event;
     if (e) return { key: `event${e.id}`, x: e.x, z: e.z, look: e.look, ...KINDS[e.kind].view };
+    const s = this.pillory; // a short look at the robber in the stocks once the mud starts flying
+    if (s && s.look > this.t) return { key: `stocks${s.id}`, x: s.x, z: s.z, dist: 13, pitch: 0.35 };
     const w = this.wedding, f = this.dayFrac();
     if (w && w.day === this.dayIndex() && f > WEDDING[0] && f < WEDDING[1]) {
       const c = centre(this);

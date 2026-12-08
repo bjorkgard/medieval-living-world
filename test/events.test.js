@@ -54,16 +54,18 @@ const inWater = (sim, v) => { const k = sim.terrain.cellOf(v.x, v.z); return !!s
 const stuck = (sim) => sim.villagers.filter((v) => v.ev || v.task?.event).map((v) => v.name);
 
 // Runs the started event to its end; checks every tick that visitors stay out of the village's numbers.
-function play(sim, kind) {
+function play(sim, kind, each = () => {}) {
   const e = sim.event;
   assert.equal(e?.kind, kind, `${kind} started`);
-  const pop = sim.villagers.length, stock = sim.livestock.length, seen = { visitors: 0, phases: new Set(), pulled: new Set(), loads: new Set() };
+  const pop = sim.villagers.length, stock = sim.livestock.length, seen = { visitors: 0, phases: new Set(), pulled: new Set(), loads: new Set(), tools: new Set(), anims: new Set() };
   let t = 0;
   while (sim.event === e) {
     sim.update(0.1); t += 0.1;
     seen.phases.add(e.phase);
     seen.visitors = Math.max(seen.visitors, sim.visitors.length);
-    for (const v of sim.villagers) if (v.ev) { seen.pulled.add(v.id); if (v.load) seen.loads.add(v.load); }
+    for (const v of sim.villagers) if (v.ev) { seen.pulled.add(v.id); if (v.load) seen.loads.add(v.load); if (v.tool) seen.tools.add(v.tool); }
+    for (const p of sim.visitors) seen.anims.add(p.anim);
+    each();
     assert.ok(sim.visitors.every((p) => !sim.villagers.includes(p)), 'a visitor among the villagers');
     assert.ok((e.beasts || []).every((a) => !sim.livestock.includes(a)), 'an event animal among the livestock');
     assert.ok(sim.livestock.length <= stock, 'livestock grew during the event');
@@ -470,7 +472,8 @@ test('events: a fire put out in time leaves the building standing; builders repa
 
 test('events: a fire not put out in time leaves a ruin that is rebuilt from the ground; residents are housed meanwhile', () => {
   const { sim, e, b } = fire(withWell, (bb) => bb.type === 'house' && bb.occupants.length);
-  e.str = 5; // a fierce fire
+  rain(sim); // rain and a full bucket line would put any other fire out
+  e.fierce = true; // too fierce to put out: the forced loss (tests, smoke event:fire@ruin)
   const occ = [...b.occupants], before = housed(sim);
   const r = play(sim, 'fire');
   assert.ok(r.phases.has('burn'));
@@ -500,7 +503,7 @@ test('events: fire never takes a tent, stockpile, well or animal yard, and no an
     const e = sim.event, b = sim.byId(e.b);
     seen.add(b.type);
     assert.ok(!['tent', 'stockpile', 'well', 'coop', 'sty', 'byre', 'pen', 'stable'].includes(b.type), `fire on the ${b.type}`);
-    if (salt % 2) e.str = 5;
+    if (salt % 2) e.fierce = true;
     play(sim, 'fire');
     assert.equal(herds(sim), before, 'herds changed');
     assert.ok(sim.livestock.every((a) => !a.yard || inYard(sim, a) || a.out), 'an animal left its yard');
@@ -587,4 +590,139 @@ test('events: pilgrims in a spread-out village (chapel and fields far from the r
   const r = play(sim, 'pilgrims');
   for (const ph of ['in', 'pray', 'bless', 'out']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
   assert.ok(r.t > EVENT_LIMIT.pilgrims, `round took ${r.t.toFixed(0)} s, within the old ${EVENT_LIMIT.pilgrims.toFixed(0)} s limit`);
+});
+
+// ---------------------------------------------------------------- phase 04: robber, Robin Hood, phase 03 leftovers
+function robbed(seed = 42) {
+  const sim = village(seed);
+  const p = sim.findPlot('bakery');
+  const shop = sim.addBuilding('bakery', p.x, p.z, p.rot, 5);
+  shop.stock = 10;
+  at(sim, 1, 0.66);
+  for (const v of sim.villagers) v.shopDay = sim.dayIndex(); // nobody buys at the counter this evening (nor at night)
+  return { sim, shop };
+}
+
+test('events: a robber sneaks in at dusk and steals; villagers chase him with torches, catch him, take the goods back and lock him in the stocks', () => {
+  const { sim, shop } = robbed();
+  assert.ok(sim.startEvent('robber'));
+  const e = sim.event, robber = sim.visitors[0];
+  assert.equal(robber.kind, 'robber');
+  let restocked = null; // the counter the moment the goods are back (by day the shoppers empty it again)
+  const r = play(sim, 'robber', () => { if (e.loot?.back && restocked === null) restocked = shop.stock; });
+  for (const ph of ['sneak', 'steal', 'chase', 'corner', 'lead', 'stocks']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
+  assert.ok(e.loot.n > 0 && e.loot.n <= 6 && e.loot.from === shop.id, `loot ${JSON.stringify(e.loot)}`);
+  assert.equal(e.loot.back, e.loot.n, 'goods not returned');
+  assert.equal(restocked, 10, 'shop counter not restocked');
+  assert.ok(r.pulled.size >= 3, `chasers ${r.pulled.size}`);
+  assert.ok(r.tools.has('torch'), 'no torch in the night chase');
+  const s = sim.pillory;
+  assert.ok(s && s.p === robber, 'robber not in the stocks');
+  assert.ok(!sim.villagers.includes(robber) && !sim.visitors.includes(robber));
+  assert.ok(Math.hypot(robber.x - s.x, robber.z - s.z) < 0.5);
+  assert.ok(s.until - sim.t >= DAY * 2 - 1 && s.until - sim.t <= DAY * 3, `in the stocks for ${((s.until - sim.t) / DAY).toFixed(2)} days`);
+  assert.ok(!sim.startEvent('robber'), 'a second robber while the stocks are taken');
+});
+
+test('events: passers-by throw mud at the robber in the stocks and go back to their day; he is let go, slinks off and the stocks go', () => {
+  const { sim } = robbed();
+  assert.ok(sim.startEvent('robber'));
+  play(sim, 'robber');
+  const s = sim.pillory, robber = s.p, pop = sim.villagers.length;
+  assert.equal(sim.event, null, 'the stocks hold up the scheduler');
+  const throwers = new Set(), back = new Set();
+  let released = false;
+  for (let i = 0; i < DAY * 4 / 0.1 && sim.pillory; i++) {
+    sim.update(0.1);
+    if (s.phase === 'free') released = true;
+    assert.equal(sim.snapshot().population, sim.villagers.length);
+    assert.ok(!sim.villagers.includes(robber), 'robber counted');
+    for (const v of sim.villagers) {
+      if (v.task?.mud) { throwers.add(v.id); back.delete(v.id); }
+      else if (throwers.has(v.id) && (v.task || v.wait > 0)) back.add(v.id);
+    }
+  }
+  assert.equal(sim.pillory, null, 'stocks still up');
+  assert.ok(released);
+  assert.ok(s.hits > 0 && s.dirt > 0, `mud thrown ${s.hits}, dirt ${s.dirt}`);
+  assert.ok(throwers.size > 0);
+  assert.deepEqual([...throwers].filter((id) => !back.has(id)), [], 'mud throwers who never went back to their day');
+  assert.ok(Math.hypot(robber.x - s.lair[0], robber.z - s.lair[1]) < 2, 'robber did not reach the forest');
+  assert.equal(sim.villagers.length, pop);
+  assert.deepEqual(stuck(sim), []);
+  assert.ok(sim.villagers.every((v) => !v.task?.mud));
+});
+
+test('events: a robber event cut off mid-chase still ends with him caught, the goods back and him in the stocks', () => {
+  const { sim, shop } = robbed();
+  assert.ok(sim.startEvent('robber'));
+  const e = sim.event;
+  while (sim.event === e && e.phase !== 'chase') sim.update(0.1);
+  assert.equal(e.phase, 'chase');
+  assert.ok(shop.stock < 10, 'nothing stolen');
+  e.t = EVENT_LIMIT.robber;
+  sim.update(0.1);
+  assert.equal(sim.event, null);
+  assert.equal(shop.stock, 10, 'goods not returned');
+  assert.ok(sim.pillory?.p.kind === 'robber', 'robber not in the stocks');
+  assert.deepEqual(stuck(sim), []);
+  for (let i = 0; i < DAY * 4 / 0.1 && sim.pillory; i++) sim.update(0.1);
+  assert.equal(sim.pillory, null);
+});
+
+test('events: Robin Hood and his men bring gifts; the village feasts and dances with them to the lute; then they walk back into the forest', () => {
+  const sim = village();
+  at(sim, 1, 0.25);
+  assert.ok(sim.startEvent('robin'));
+  const e = sim.event;
+  assert.ok(sim.visitors.length >= 5 && sim.visitors.length <= 7, `band of ${sim.visitors.length}`);
+  assert.equal(sim.visitors[0].kind, 'robin');
+  let before = { ...sim.res };
+  while (sim.event === e && e.phase === 'in') { before = { ...sim.res }; sim.update(0.1); }
+  assert.equal(e.phase, 'feast');
+  for (const k of ['grain', 'hides', 'cloth']) assert.equal(sim.res[k] - before[k], e.gifts[k], `${k} gift credited`);
+  assert.ok(Math.abs(sim.res.food - before.food - e.gifts.food) < 3, `food ${before.food} -> ${sim.res.food}, gift ${e.gifts.food}`);
+  assert.ok(e.gifts.food >= 20 && e.gifts.food <= 60 && ['grain', 'hides', 'cloth'].every((k) => e.gifts[k] > 0 && e.gifts[k] <= 10), `gifts ${JSON.stringify(e.gifts)}`);
+  const r = play(sim, 'robin');
+  for (const ph of ['feast', 'out']) assert.ok(r.phases.has(ph), `phase ${ph} seen: ${[...r.phases]}`);
+  assert.ok(r.pulled.size >= 8, `feasters ${r.pulled.size}`);
+  assert.ok(r.anims.has('lute') && r.anims.has('dance'), `band ${[...r.anims]}`);
+});
+
+test('events: no Robin Hood in winter; he gives way to a wedding or a funeral', () => {
+  const sim = village();
+  at(sim, 3, 0.25);
+  assert.ok(!sim.startEvent('robin'), 'winter');
+  for (const cut of ['wedding', 'funeral']) {
+    at(sim, 1, 0.25);
+    assert.ok(sim.startEvent('robin'), cut);
+    const e = sim.event;
+    sim[cut] = cut === 'wedding' ? { a: sim.villagers[0].id, b: sim.villagers[1].id, day: sim.dayIndex() } : { day: sim.dayIndex(), at: [sim.site.x + 6, sim.site.z + 6], guests: new Set() };
+    while (sim.event === e) sim.update(0.1);
+    assert.equal(e.cut, cut);
+    assert.equal(sim.visitors.length, 0, 'band left behind');
+    assert.deepEqual(stuck(sim), []);
+    sim[cut] = null;
+  }
+});
+
+// leftover b: a lost child whose search a funeral cuts off walks home
+test('events: a lost child whose search is cut off by a funeral walks home', () => {
+  const sim = village();
+  at(sim, 1, 0.52);
+  assert.ok(sim.startEvent('lost'));
+  const e = sim.event, kid = sim.villager(e.child);
+  while (sim.event === e && e.phase !== 'search') sim.update(0.1);
+  sim.update(0.1);
+  for (const v of sim.villagers) if (v.ev === e.id && v.id !== kid.id) { v.ev = 0; abortTask(sim, v); } // nobody finds the child
+  sim.funeral = { day: sim.dayIndex() + (sim.dayFrac() > 0.3 ? 1 : 0), at: [sim.site.x + 6, sim.site.z + 6], guests: new Set() };
+  while (sim.event === e) sim.update(0.1);
+  assert.equal(e.cut, 'funeral');
+  assert.ok(Math.hypot(kid.x - e.home[0], kid.z - e.home[1]) > 20, 'child already home');
+  sim.update(0.1);
+  const g = kid.task?.actions[0];
+  assert.ok(g?.k === 'go' && Math.hypot(g.x - e.home[0], g.z - e.home[1]) < 3, 'child not on the way home');
+  let d = Infinity;
+  for (let i = 0; i < 900; i++) { sim.update(0.1); d = Math.min(d, Math.hypot(kid.x - e.home[0], kid.z - e.home[1])); }
+  assert.ok(d < 3, `child got within ${d.toFixed(1)} m of home`);
 });

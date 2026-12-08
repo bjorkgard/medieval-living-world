@@ -78,9 +78,9 @@ function makeFigure(v) {
       K.ball(P, 0.025, 0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
       K.ball(P, 0.025, -0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
       const style = rng();
-      if (v.robe) {
-        K.cone(P, 0.17, 0.32, 7, 0, 1.86, -0.03, { color: tunic, rx: -0.35 }); // cowl
-        K.cyl(P, 0.22, 0.26, 0.12, 8, 0, 1.5, 0, { color: tunic });
+      if (v.robe || v.hood) { // a monk's cowl, or a visitor's hood (the robber's dark one, Robin's green)
+        K.cone(P, 0.17, 0.32, 7, 0, 1.86, -0.03, { color: v.hood ?? tunic, rx: -0.35 });
+        K.cyl(P, 0.22, 0.26, 0.12, 8, 0, 1.5, 0, { color: v.hood ?? tunic });
       } else if (v.kind === 'minstrel') {
         K.cyl(P, 0.15, 0.14, 0.12, 8, 0, 1.84, 0, { color: 0x2a6a3a }); // cap with a feather
         K.cone(P, 0.03, 0.4, 4, 0.1, 1.98, -0.12, { color: 0xf0e8d0, rz: -0.7 });
@@ -640,6 +640,19 @@ export class VillagersView {
         T.cy = 0.6 * c; T.cx = 0.15; T.kl = T.kr = 0.2;
         break;
       }
+      case 'throw': { // a handful of mud: wound back over the shoulder, then flung forward
+        const c = Math.sin(t * 7);
+        T.ar = -2.1 + 1.0 * c; T.er = -0.7 + 0.5 * c; T.arz = 0.15;
+        T.al = -0.5; T.el = -0.5; T.cy = -0.35 * c; T.cx = 0.08 + 0.12 * c; T.kl = 0.25;
+        break;
+      }
+      case 'stocks': { // locked in the pillory: bent at the waist, head and hands through the board
+        const c = Math.sin(t * 0.8);
+        T.cx = 1.2; T.nx = -0.55 + 0.08 * c; T.ny = 0.25 * Math.sin(t * 0.37);
+        T.al = T.ar = -0.4; T.alz = -1.3; T.arz = 1.3; T.el = T.er = -0.3;
+        T.kl = T.kr = 0.2; T.tl = T.tr = -0.1; T.hy = 0;
+        break;
+      }
       case 'wave':
         T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
         T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;
@@ -681,7 +694,7 @@ export class VillagersView {
     const sim = this.sim;
     this.camPos.copy(camera.position);
     const seen = new Set();
-    for (const v of sim.villagers.concat(sim.visitors)) { // visitors (events.js) are drawn like villagers
+    for (const v of sim.villagers.concat(sim.visitors, sim.pillory ? [sim.pillory.p] : [])) { // visitors (events.js) and a robber in the stocks are drawn like villagers
       seen.add(v.id);
       let f = this.figs.get(v.id);
       if (f && f.elder !== !!v.elder) { this.dropFigure(f); f = null; } // grown old: grey and stooped
