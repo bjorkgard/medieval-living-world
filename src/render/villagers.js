@@ -134,7 +134,7 @@ function makeFigure(v) {
 
 // ------------- tools and loads (shared geometry) -------------
 let TOOLS = null, LOADS = null;
-const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket', 'lute']); // loads held in both hands at hip height
+const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket', 'lute', 'hen']); // loads held in both hands at hip height
 function initProps() {
   const P = MATS.plain;
   const g = (fn) => { const m = new THREE.Mesh(geo(fn), BODY); m.castShadow = true; return m; };
@@ -148,6 +148,7 @@ function initProps() {
     bow: () => g((K) => { K.cyl(P, 0.015, 0.02, 1.3, 5, 0, 0, 0.1, { color: 0x6a4a2a, rz: 0 }); K.cyl(P, 0.004, 0.004, 1.25, 3, 0.0, 0, 0.0, { color: 0xe0e0d0 }); }),
     rod: () => g((K) => { K.cyl(P, 0.012, 0.025, 2.4, 5, 0, 0.35, 1.1, { color: 0x8a6a4a, rx: Math.PI / 2 - 0.5 }); }),
     staff: () => g((K) => { K.cyl(P, 0.025, 0.03, 1.7, 5, 0, 0.3, 0.05, { color: 0x7a5a3a }); }),
+    torch: () => g((K) => { K.cyl(P, 0.025, 0.03, 0.8, 5, 0, 0.3, 0.05, { color: 0x6a4a2a }); K.cone(P, 0.08, 0.28, 5, 0, 0.82, 0.05, { color: 0xffa030 }); }),
   };
   LOADS = {
     log: () => g((K) => K.cyl(P, 0.16, 0.18, 2.2, 7, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0x8a6a4a })),
@@ -159,6 +160,7 @@ function initProps() {
     carcass: () => g((K) => { K.ball(P, 0.3, 0, 0.12, 0, { sx: 2.4, color: 0x8a5a3a, detail: 1 }); K.ball(P, 0.12, 0.75, 0.15, 0, { color: 0x7a4a2a, detail: 0 }); }),
     meat: () => g((K) => { K.box(P, 0.5, 0.06, 0.34, 0, -0.66, 0.36, { color: 0xa08060 }); for (let i = 0; i < 3; i++) K.ball(P, 0.1, -0.14 + i * 0.14, -0.58, 0.36, { sx: 1.4, color: i === 1 ? 0xe8d0c0 : 0xa83a32, detail: 0 }); }),
     loaves: () => g((K) => { K.cyl(P, 0.24, 0.18, 0.16, 8, 0, -0.66, 0.36, { color: 0x9a7a50 }); for (let i = 0; i < 3; i++) K.ball(P, 0.1, -0.12 + i * 0.12, -0.54, 0.36, { sz: 1.5, color: 0xc88a40, detail: 1 }); }),
+    hen: () => g((K) => { K.ball(P, 0.15, 0, -0.55, 0.38, { sz: 1.3, color: 0xa0582a, detail: 1 }); K.ball(P, 0.08, 0, -0.42, 0.52, { color: 0xa0582a, detail: 1 }); K.box(P, 0.03, 0.06, 0.07, 0, -0.33, 0.52, { color: 0xc02020 }); }), // clutched to the chest
     basket: () => g((K) => { K.cyl(P, 0.2, 0.15, 0.22, 8, 0, -0.64, 0.36, { color: 0xb09060 }); K.cyl(P, 0.012, 0.012, 0.42, 3, 0, -0.42, 0.36, { rz: Math.PI / 2, color: 0x8a6a4a }); K.ball(P, 0.09, 0.05, -0.52, 0.36, { color: 0xc88a40, detail: 0 }); K.ball(P, 0.08, -0.07, -0.52, 0.38, { color: 0xa83a32, detail: 0 }); }),
     hides: () => g((K) => K.cyl(P, 0.15, 0.15, 1.1, 7, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0x7a5236 })),
     cloth: () => g((K) => { K.cyl(P, 0.13, 0.13, 1.2, 8, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0xe8dcc0 }); K.cyl(P, 0.135, 0.135, 0.1, 8, 0, 0.12, 0.2, { rx: Math.PI / 2, ry: 0.2, color: 0x4a6a9a }); }),
@@ -324,7 +326,19 @@ function makeOx(s) {
   r.body.add(r.plough);
   return r;
 }
-const MAKE = { sheep: makeSheep, hen: makeHen, pig: makePig, cow: makeCow, horse: makeHorse, ox: makeOx };
+// Wolf (events.js): lean, grey-brown, long snout, pricked ears and a low brush of a tail.
+function makeWolf() {
+  const P = MATS.plain, fur = 0x6a6258, dark = 0x3a342e;
+  return animal(geo((K) => {
+    K.box(P, 0.32, 0.36, 1.0, 0, 0.66, 0, { color: fur });
+    K.box(P, 0.28, 0.3, 0.32, 0, 0.82, 0.6, { rx: -0.2, color: fur }); // head
+    K.box(P, 0.14, 0.13, 0.28, 0, 0.74, 0.86, { color: dark }); // snout
+    for (const x of [-0.08, 0.08]) K.cone(P, 0.05, 0.14, 4, x, 1.02, 0.56, { color: dark });
+    K.box(P, 0.1, 0.1, 0.55, 0, 0.6, -0.68, { rx: 0.6, color: dark }); // tail
+    for (const [x, z] of [[-0.1, 0.36], [0.1, 0.36], [-0.1, -0.36], [0.1, -0.36]]) K.box(P, 0.08, 0.5, 0.08, x, 0.25, z, { color: fur });
+  }));
+}
+const MAKE = { sheep: makeSheep, hen: makeHen, pig: makePig, cow: makeCow, horse: makeHorse, ox: makeOx, wolf: makeWolf };
 
 function makeBoat() {
   const K = new Kit();
@@ -616,6 +630,9 @@ export class VillagersView {
         T.tl = 0.3 * Math.sin(t * 6); T.tr = -T.tl; T.cx = 0.35;
         break;
       }
+      case 'fall': // a dive that missed: flat out (ride() tips the whole figure forward), arms reaching ahead
+        T.al = T.ar = -2.9; T.alz = 0.15; T.arz = -0.15; T.el = T.er = -0.1; T.nx = -0.7; T.tl = T.tr = 0.15; T.kl = T.kr = 0.3; T.cx = 0;
+        break;
       case 'wave':
         T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
         T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;
@@ -650,6 +667,7 @@ export class VillagersView {
     } else if (v.anim === 'seesaw') p.y += 0.49 - SEESAW_ARM * Math.sin(seesawTilt(this.sim.t)) - sit;
     else if (v.mount?.out === 'ride') p.y += SADDLE - sit; // on horseback: the horse is drawn under the rider
     else if (v.anim === 'swim') p.y = -1.3 * scale; // head and shoulders above the water (surface at y 0)
+    else if (v.anim === 'fall') p.y += 0.15 * scale;
   }
 
   update(dt, camera) {
@@ -678,7 +696,7 @@ export class VillagersView {
       f.last[0] = v.x; f.last[1] = v.z;
       const moving = moved > 0.002 && !v.inBoat;
       const speed = dt > 0 ? moved / dt : 0;
-      f.root.rotation.y = v.heading;
+      f.root.rotation.set(v.anim === 'fall' ? 1.4 : 0, v.heading, 0, 'YXZ'); // a dive tips the figure on its face
       this.setProp(f, 'tool', v.tool || (v.task && v.task.tool && v.anim !== 'walk' ? v.task.tool : null));
       this.setProp(f, 'load', v.load);
       this.animate(f, v, dt, moving, Math.min(3, speed / 2.2));
@@ -705,7 +723,7 @@ export class VillagersView {
       }
     }
     const flock = new Set();
-    for (const s of sim.livestock) {
+    for (const s of sim.event?.beasts ? sim.livestock.concat(sim.event.beasts) : sim.livestock) { // + a wolf, a visitor's horse (events.js)
       flock.add(s.id);
       let r = this.stock.get(s.id);
       if (r && r.young !== s.young) { this.scene.remove(r.root); r.root.traverse((o) => o.geometry?.dispose()); r = null; } // grown up: redrawn full size

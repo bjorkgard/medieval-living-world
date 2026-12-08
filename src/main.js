@@ -43,7 +43,7 @@ const effects = new Effects(scene, tex, sim, renderer);
 const buildings = new BuildingsView(scene, sim, effects, vegetation);
 const villagers = new VillagersView(scene, sim);
 const fields = new FieldsView(scene, sim);
-const events = new EventsView(scene, sim);
+const events = new EventsView(scene, sim, effects);
 
 // camera: on the land side of the camp, looking over it toward the water
 const site = sim.site;

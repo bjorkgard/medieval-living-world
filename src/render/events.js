@@ -1,12 +1,16 @@
-// Village events drawn outside the villagers (sim events.js): the giant turnip and the bee swarm. The comet is in sky.js.
+// Village events drawn outside the villagers (sim events.js): the giant turnip, the bee swarm and the light of the
+// torches carried against the wolf. The comet is in sky.js; event animals are drawn with the livestock.
 import * as THREE from 'three';
 import { Kit, MATS } from './kit.js';
 
-const SWARM_N = 120;
+const SWARM_N = 120, TORCH_N = 6;
 
 export class EventsView {
-  constructor(scene, sim) {
+  constructor(scene, sim, effects) {
     this.sim = sim;
+    this.effects = effects;
+    // torch glows: a fixed pool of effects light anchors, put in front of the list while torches are carried
+    this.torches = Array.from({ length: TORCH_N }, () => ({ p: [0, 0, 0], color: new THREE.Color(0xffa040), kind: 'torch' }));
     const P = MATS.plain, K = new Kit();
     K.ball(P, 0.9, 0, 0.7, 0, { color: 0xf2ece0, detail: 2 });
     K.ball(P, 0.88, 0, 1.0, 0, { color: 0x8a3a7a, sy: 0.6, detail: 2 }); // purple shoulder
@@ -37,6 +41,17 @@ export class EventsView {
       // buried to the shoulder while it grows; rocks as they heave; out and on its side once it pops
       T.position.set(e.x + (out ? e.dir[0] * 1.6 : 0), y + (out ? 0.9 : -0.75 * e.grow), e.z + (out ? e.dir[1] * 1.6 : 0));
       T.rotation.set(out ? 1.35 : 0, Math.atan2(e.dir[0], e.dir[1]), e.phase === 'pull' ? Math.sin(time * 9) * 0.06 : 0, 'YXZ');
+    }
+    const L = this.effects.lightAnchors;
+    for (const t of this.torches) { const i = L.indexOf(t); if (i >= 0) L.splice(i, 1); }
+    if (e?.kind === 'wolf') {
+      let n = 0;
+      for (const v of sim.villagers) {
+        if (v.tool !== 'torch' || !v.visible || n >= TORCH_N) continue;
+        const t = this.torches[n++];
+        t.p[0] = v.x; t.p[1] = sim.groundY(v.x, v.z) + 2; t.p[2] = v.z;
+        L.unshift(t);
+      }
     }
     if (bees) {
       const y = sim.groundY(e.bx, e.bz) + 1.6, P = this.swarmPos;

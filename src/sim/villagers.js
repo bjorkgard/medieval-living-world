@@ -399,7 +399,7 @@ function butcherTask(sim, v) {
   let beast = null, yard = null;
   for (const y of full ? [] : Object.keys(HERDS).flatMap((m) => sim.completeAll(m))) {
     if (!HERDS[y.model].keep || y.herd <= HERDS[y.model].keep) continue;
-    const herd = sim.livestock.filter((s) => s.yard === y.id && s.kind === HERDS[y.model].kind);
+    const herd = sim.livestock.filter((s) => s.yard === y.id && s.kind === HERDS[y.model].kind && !s.rider); // not one out running loose (events.js)
     beast = herd.filter((s) => !s.young).length > 2 ? herd.find((s) => !s.young) : herd.find((s) => s.young);
     if (beast) { yard = y; break; }
   }

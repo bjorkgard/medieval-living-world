@@ -1,13 +1,14 @@
-// Rare village events: a comet, a giant turnip, pilgrims, a minstrel, a bee swarm. At most one plays at a time;
+// Rare village events: a comet, a giant turnip, pilgrims, a minstrel, a bee swarm, an escaped pig or cow, a wolf at
+// the pen, the tax collector, a knight errant. At most one plays at a time;
 // it pulls villagers off their work into event tasks, and sim.focus() tells the camera where to look.
 // Methods mixed into Sim (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
 import { mulberry32, pick } from '../core/rng.js';
-import { DAY, SEASON, stageOf } from './defs.js';
+import { DAY, SEASON, HERDS, stageOf } from './defs.js';
 import { abortTask, runAction, go, walk, work, doit, task, WEDDING } from './villagers.js';
 
 // ---------- rarity: all in one place ----------
-export const EVENT_GAP = SEASON; // mean time from one event's end to the next
-export const EVENT_MIN_GAP = DAY * 4; // never closer than this
+export const EVENT_GAP = SEASON * 2; // mean time from one event's end to the next
+export const EVENT_MIN_GAP = SEASON; // never closer than this
 const EVENT_MIN_POP = 15; // no random events in a smaller (and still fragile) village, nor while it goes hungry
 const EVENT_RETRY = DAY * 0.1; // nothing can start now (wrong season or hour): look again this much later
 const EDGE_R = 40; // visitors appear on the road this far from the centre (the map edge is a day's walk away)
@@ -59,9 +60,69 @@ function visitor(sim, kind, x, z, extra) {
   return p;
 }
 
+// An animal the event brings (wolf, a visitor's horse): drawn with the livestock (e.beasts), never in it. Moves with
+// the villagers' action executor (move), so it has their path fields.
+function beast(sim, e, kind, x, z, extra) {
+  const a = { id: sim.nextId++, kind, x, z, heading: 0, moving: false, young: false, out: null, speed: 2.2, path: null, pi: 0, cell: -1, mount: null, load: null, ...extra };
+  (e.beasts ||= []).push(a);
+  return a;
+}
+function move(sim, a, act, dt) {
+  const r = runAction(sim, a, act, dt);
+  a.moving = r === null;
+  return r;
+}
+
 // Visitors walk through the event's phases: each gets its phase task, and says so (p.at) when it is done.
 function allAt(sim, e) { return sim.visitors.every((p) => p.at === e.phase); }
 function arrive(p, e) { return doit(() => { p.at = e.phase; }); }
+
+// A loose animal (an escaped pig or cow, the knight's horse) zig-zags round (e.cx, e.cz) for CHASE_T while chasers
+// run at it and dive past ('chase'); then it tires and stands, and the first chaser to reach it ('corner') leads it
+// back ('lead') along e.back() until e.home. Animal and chasers follow paths (move / go), so buildings never trap
+// them. Returns true once home.
+function chase(sim, e, dt) {
+  const a = e.beast;
+  if (e.phase === 'chase') {
+    e.jink -= dt;
+    if (e.jink <= 0 || move(sim, a, e.act, dt) !== null) { // a new dash every second or two
+      e.act = go(...spot(sim, e.cx, e.cz, 3, LOOSE_R));
+      e.jink = 1 + sim.erng() * 2;
+    }
+    a.moving = true;
+    for (const v of sim.villagers) {
+      const g = v.ev === e.id && v.task?.event && v.task.actions[0];
+      if (!g || g.k !== 'go') continue;
+      if (Math.hypot(a.x - v.x, a.z - v.z) < DIVE_R) { e.dives++; e.fell.set(v.id, e.t); e.jink = 0; abortTask(sim, v); } // a dive, and it slips away
+      else if (Math.hypot(a.x - g.x, a.z - g.z) > 3) abortTask(sim, v); // it has dashed off: after it again
+    }
+    if (e.t - e.phaseT > CHASE_T) { a.moving = false; sim.setPhase(e, 'corner', true); }
+  } else if (e.phase === 'corner') {
+    a.moving = false;
+    if (e.catcher) sim.setPhase(e, 'lead', true);
+  } else if (e.phase === 'lead') {
+    const v = sim.villager(e.catcher);
+    if (!v || e.home) return true;
+    a.x = v.x - Math.sin(v.heading) * 1.4; a.z = v.z - Math.cos(v.heading) * 1.4; a.heading = v.heading; // on a rope behind him
+    a.moving = v.anim === 'walk';
+    e.x = v.x; e.z = v.z;
+    return false;
+  }
+  e.x = a.x; e.z = a.z;
+  return false;
+}
+function chaseTask(sim, v, e) {
+  const a = e.beast;
+  if (e.phase === 'chase') {
+    if (e.t - (e.fell.get(v.id) ?? -99) < DIVE_T) return task([work(DIVE_T, 'fall'), work(0.5, 'idle')]); // flat on his face
+    return task([{ ...go(a.x, a.z), speed: 1.25, anim: 'run' }]);
+  }
+  if (e.phase === 'corner') return task([{ ...go(a.x, a.z), speed: 1.2, anim: 'run' }, doit(() => { e.catcher ||= v.id; }), work(DAY, 'idle')]);
+  if (e.phase === 'lead' && v.id === e.catcher) return task([...e.back(), doit(() => { e.home = true; })]);
+  return null;
+}
+// A villager who may chase or fight off something: adult or teen, not away, not a baby (sleepers too: they wake).
+const able = (v) => !v.hike && (stage(v) === 'adult' || stage(v) === 'teen');
 
 // Each kind: ok (may it start now), start (false = not here), tick (true = over), task (what a pulled-in villager
 // does now; null = back to normal life), visit (a visitor's task for the phase), limit (hard end), view (camera).
@@ -181,6 +242,7 @@ const KINDS = {
       if (e.phase === 'pray') return task([work(PRAY_T, 'pray', null, K.face(sim, e)), arrive(p, e)]);
       if (e.phase === 'bless') {
         const f = near(sim.fields.filter((ff) => ff.live), p.x, p.z)[0];
+        if (!f) return task([arrive(p, e)]); // the field died since the prayer: nothing to bless
         const [x, z] = sim.toWorld(f, (i - (n - 1) / 2) * 2.4, 0);
         return task([go(x, z), work(8, 'bless', null, [f.x, f.z]), arrive(p, e)]);
       }
@@ -303,11 +365,217 @@ const KINDS = {
     },
     log: ['A swarm of bees! Someone runs for his life.', 'The bees settle back in their hives.'],
   },
+
+  // By day, with a sty or byre: a pig or a cow breaks out and runs zig-zag through the village; villagers chase it,
+  // dive and miss, and once it tires one catches it and leads it back into its yard. The herd count never changes.
+  escape: {
+    limit: DAY * 1.2,
+    view: { dist: 20, pitch: 0.5 },
+    ok: (sim) => daytime(sim, 0.26, 0.6) && ['sty', 'byre'].some((m) => sim.complete(m)),
+    start(sim, e) {
+      const yards = ['sty', 'byre'].map((m) => sim.complete(m)).filter(Boolean);
+      const runners = yards.flatMap((y) => sim.livestock.filter((a) => a.yard === y.id && a.kind === HERDS[y.model].kind && !a.young && !a.rider));
+      if (!runners.length) return false;
+      const a = pick(sim.erng, runners), yard = sim.byId(a.yard), c = centre(sim);
+      [a.x, a.z] = sim.doorOf(yard); // out through the gate
+      // booked by the event: animals.js and the butcher leave it be; path fields for move()
+      Object.assign(a, { rider: e.id, out: 'loose', speed: LOOSE_SPEED, path: null, pi: 0, cell: -1 });
+      Object.assign(e, { beast: a, yard: yard.id, cx: c.x, cz: c.z, x: a.x, z: a.z, act: go(a.x, a.z), jink: 0, dives: 0, fell: new Map(), catcher: 0, phase: 'chase' });
+      e.back = () => [go(...sim.doorOf(yard)), walk(...yardIn(sim, yard)), doit(() => letGo(a))];
+      const chasers = near(sim.villagers.filter((v) => free(sim, v) && able(v)), a.x, a.z).slice(0, CHASERS);
+      for (const v of chasers) sim.pullIn(v, e);
+      if (!chasers.length) { letGo(a, yard, sim); return false; }
+    },
+    tick: (sim, e, dt) => chase(sim, e, dt),
+    task: (sim, v, e) => chaseTask(sim, v, e),
+    // cut off early: the animal is back in its yard all the same
+    end(sim, e) { if (e.beast.rider === e.id) letGo(e.beast, sim.byId(e.yard), sim); },
+    log: [(e) => (e.beast.kind === 'pig' ? 'A pig has broken out of the sty!' : 'A cow has broken out of the byre!') + ' The villagers give chase.', 'The runaway is back where it belongs.'],
+  },
+
+  // At nightfall, with a sheep pen: a wolf slinks out of the forest to the pen (nights are short: it starts early so
+  // the torches are out before dawn). A few villagers wake and come out
+  // with torches; it bolts back into the trees. Now and then it gets a sheep first (never below the keep number).
+  wolf: {
+    limit: DAY * 1.2,
+    view: { dist: 22, pitch: 0.5 },
+    ok: (sim) => { const f = sim.dayFrac(); return f > 0.79 && f < 0.85 && !!sim.complete('pen'); },
+    start(sim, e) {
+      const pen = sim.complete('pen'), T = sim.terrain;
+      let lair = null;
+      for (let i = 0; i < 40 && !lair; i++) {
+        const ang = sim.erng() * Math.PI * 2, r = WOLF_R[0] + sim.erng() * (WOLF_R[1] - WOLF_R[0]);
+        const x = pen.x + Math.sin(ang) * r, z = pen.z + Math.cos(ang) * r, k = T.cellOf(x, z);
+        if (k >= 0 && T.forest[k] > 0.05 && !T.water[k] && !sim.occ[k] && sim.findPath(x, z, pen.x, pen.z)) lair = [x, z];
+      }
+      if (!lair) return false;
+      const w = beast(sim, e, 'wolf', lair[0], lair[1], { speed: WOLF_SPEED });
+      Object.assign(e, { pen: pen.id, lair, x: w.x, z: w.z, wolf: w, act: go(...spot(sim, pen.x, pen.z, Math.max(pen.w, pen.d) / 2 + 1, Math.max(pen.w, pen.d) / 2 + 3)), folk: [], torches: 0, phase: 'sneak' });
+    },
+    tick(sim, e, dt) {
+      const w = e.wolf, pen = sim.byId(e.pen), since = e.t - e.phaseT;
+      if (!pen) return true;
+      if (e.phase !== 'gone') { e.x = w.x; e.z = w.z; }
+      if (!e.folk.length && Math.hypot(w.x - pen.x, w.z - pen.z) < ALARM_R) { // the dogs bark: a few wake and come out
+        e.folk = near(sim.villagers.filter((v) => able(v) && !v.inBoat && stage(v) === 'adult'), pen.x, pen.z).slice(0, DEFENDERS).map((v) => v.id);
+        for (const id of e.folk) sim.pullIn(sim.villager(id), e);
+      }
+      if (e.phase === 'sneak') {
+        const r = move(sim, w, e.act, dt);
+        if (r === 'done' || r === 'fail') {
+          sim.setPhase(e, 'lurk');
+          const flock = sim.livestock.filter((a) => a.yard === pen.id && a.kind === 'sheep' && !a.rider);
+          const lamb = flock.find((a) => a.young) || (flock.filter((a) => !a.young).length > 2 && flock[0]);
+          if (lamb && pen.herd > HERDS.pen.keep && sim.erng() < WOLF_TAKE) { // a sheep taken, the herd never below its keep number
+            sim.livestock.splice(sim.livestock.indexOf(lamb), 1);
+            pen.herd--;
+            e.took = true;
+          }
+        }
+      } else if (e.phase === 'lurk') {
+        w.moving = false;
+        const close = e.folk.some((id) => { const v = sim.villager(id); return v && Math.hypot(v.x - w.x, v.z - w.z) < SCARE_R; });
+        if (close || since > LURK_T) { sim.setPhase(e, 'flee', true); e.act = { ...go(...e.lair), speed: 2.4 }; }
+      } else if (e.phase === 'flee') {
+        const r = move(sim, w, e.act, dt);
+        if (r === 'done' || r === 'fail') { sim.setPhase(e, 'gone'); e.beasts = []; }
+      } else return e.folk.every((id) => e.done.has(id) || !sim.villager(id));
+      return false;
+    },
+    task(sim, v, e) {
+      if (e.done.has(v.id)) return null;
+      const w = e.wolf, torch = doit(() => { v.tool = 'torch'; e.torches++; });
+      const glare = (dt) => { v.heading = Math.atan2(w.x - v.x, w.z - v.z); void dt; };
+      // out to the pen side the wolf makes for, torch up, facing it
+      if (e.phase === 'sneak' || e.phase === 'lurk') return task([torch, { ...go(...spot(sim, e.act.x, e.act.z, 2.5, 4.5)), speed: 1.2, anim: 'run' }, work(DAY, 'wave', 'torch', null, glare)]);
+      const after = work(FLEE_RUN, 'run', 'torch', null, (dt) => { stepToward(sim, v, w.x, w.z, v.speed * 1.1, dt); });
+      return task([torch, after, work(3, 'wave', 'torch', null, glare), doit(() => { e.done.add(v.id); })]);
+    },
+    log: ['A wolf creeps out of the forest towards the sheep pen!', (e) => (e.took ? 'The wolf got away with a sheep.' : 'Torches drive the wolf back into the forest.')],
+  },
+
+  // Not in winter: the tax collector rides in to the centre. A few villagers hurry a hen or a sack home first; others
+  // carry the levy to him (a few percent of food, grain and planks, none below a safe floor); he rides off.
+  tax: {
+    limit: DAY * 1.2,
+    view: { dist: 22, pitch: 0.5 },
+    ok: (sim) => sim.seasonIndex() !== 3 && daytime(sim, 0.26, 0.45),
+    start(sim, e) {
+      const c = centre(sim), edge = edgePoint(sim, c);
+      if (!edge) return false;
+      const p = visitor(sim, 'taxman', edge[0], edge[1], { robe: true, dress: 0x2c3a5a });
+      p.mount = beast(sim, e, 'horse', edge[0], edge[1], { out: 'ride' });
+      Object.assign(e, { edge, x: edge[0], z: edge[1], levy: { food: 0, grain: 0, planks: 0 }, hide: [], pay: [], phase: 'in' });
+      const coop = sim.complete('coop');
+      const hiders = near(sim.villagers.filter((v) => free(sim, v) && stage(v) === 'adult' && sim.byId(v.home)), c.x, c.z).slice(0, HIDERS);
+      for (const v of hiders) { e.hide.push(v.id); sim.pullIn(v, e); }
+      e.src = (i) => (coop && i === 0 ? ['hen', coop] : ['sack', sim.sinkOf('food')]);
+    },
+    tick(sim, e) {
+      const p = sim.visitors[0];
+      if (!p) return true;
+      e.x = p.x; e.z = p.z;
+      if (!allAt(sim, e)) return false;
+      if (e.phase === 'in') {
+        const P = sim.villagers.length, floor = { food: P * 3, grain: 2, planks: 4 };
+        for (const k in e.levy) {
+          e.levy[k] = Math.max(0, Math.min(Math.ceil(sim.res[k] * TAX), Math.floor(sim.res[k] - floor[k])));
+          sim.res[k] -= e.levy[k];
+        }
+        sim.addLog(`The tax collector takes ${e.levy.food} food, ${e.levy.grain} grain and ${e.levy.planks} planks.`);
+        sim.setPhase(e, 'collect');
+        const c = centre(sim);
+        const payers = near(sim.villagers.filter((v) => free(sim, v) && stage(v) === 'adult' && !e.hide.includes(v.id)), c.x, c.z).slice(0, PAYERS);
+        for (const v of payers) { e.pay.push(v.id); sim.pullIn(v, e, true); }
+      } else if (e.phase === 'collect') sim.setPhase(e, 'out', true);
+      else return true;
+      return false;
+    },
+    visit(sim, p, e) {
+      const c = centre(sim);
+      if (e.phase === 'in') return task([go(...spot(sim, c.x, c.z, 1, 3)), arrive(p, e)]);
+      if (e.phase === 'collect') return task([work(COLLECT_T, 'idle'), arrive(p, e)]);
+      return task([go(e.edge[0], e.edge[1]), arrive(p, e)]);
+    },
+    task(sim, v, e) {
+      if (e.done.has(v.id)) return null;
+      const done = doit(() => { e.done.add(v.id); v.load = null; }), i = e.hide.indexOf(v.id);
+      if (i >= 0) { // grab a hen or a sack and hurry it indoors before he sees it
+        const [load, src] = e.src(i), home = sim.byId(v.home);
+        if (!home || !src) return null;
+        return task([{ ...go(...sim.doorOf(src)), speed: 1.15, anim: 'run' }, doit(() => { v.load = load; }), { ...go(...sim.doorOf(home)), speed: 1.15, anim: 'run' }, { k: 'hide', t: 6 }, done]);
+      }
+      const p = sim.visitors[0];
+      if (!p || e.phase !== 'collect') return null;
+      return task([go(...sim.doorOf(sim.sinkOf('food'))), doit(() => { v.load = 'sack'; }), go(...spot(sim, p.x, p.z, 1.5, 2.5)), work(2.5, 'talk', null, [p.x, p.z]), done]);
+    },
+    log: ['The tax collector rides into the village. Hide the hens!', 'The tax collector rides away with his levy.'],
+  },
+
+  // A knight errant rides in and stops in the centre; dismounted, his horse bolts. Villagers chase and catch it and
+  // lead it back; he mounts, waves and rides on. Knight and horse are visitors, never counted anywhere.
+  knight: {
+    limit: DAY * 1.5,
+    view: { dist: 22, pitch: 0.5 },
+    ok: (sim) => daytime(sim, 0.26, 0.45),
+    start(sim, e) {
+      const c = centre(sim), edge = edgePoint(sim, c);
+      if (!edge) return false;
+      const p = visitor(sim, 'knight', edge[0], edge[1], { dress: 0xa8adb5 });
+      p.mount = beast(sim, e, 'horse', edge[0], edge[1], { out: 'ride' });
+      Object.assign(e, { edge, x: edge[0], z: edge[1], cx: c.x, cz: c.z, beast: p.mount, act: null, jink: 0, dives: 0, fell: new Map(), catcher: 0, phase: 'in' });
+      e.back = () => [go(...spot(sim, p.x, p.z, 1.5, 2.5))];
+    },
+    tick(sim, e, dt) {
+      const p = sim.visitors[0];
+      if (!p) return true;
+      if (e.phase === 'in') {
+        e.x = p.x; e.z = p.z;
+        if (!allAt(sim, e)) return false;
+        p.mount = null; // he swings down, and it is off
+        Object.assign(e.beast, { out: 'loose', speed: LOOSE_SPEED });
+        e.act = go(p.x, p.z);
+        sim.setPhase(e, 'chase');
+        for (const v of near(sim.villagers.filter((o) => free(sim, o) && able(o)), p.x, p.z).slice(0, CHASERS)) sim.pullIn(v, e);
+      } else if (e.phase === 'mount' || e.phase === 'out') {
+        e.x = p.x; e.z = p.z;
+        if (!allAt(sim, e)) return false;
+        if (e.phase === 'out') return true;
+        sim.setPhase(e, 'out');
+      } else if (chase(sim, e, dt)) {
+        p.mount = e.beast; e.beast.out = 'ride';
+        sim.setPhase(e, 'mount', true);
+      }
+      return false;
+    },
+    visit(sim, p, e) {
+      const c = centre(sim);
+      if (e.phase === 'in') return task([go(...spot(sim, c.x, c.z, 0, 2)), arrive(p, e)]);
+      if (e.phase === 'mount') return task([work(3, 'wave'), arrive(p, e)]);
+      if (e.phase === 'out') return task([go(e.edge[0], e.edge[1]), arrive(p, e)]);
+      return task([work(2.5, 'wave', null, [e.beast.x, e.beast.z]), work(1.5, 'idle')]); // waving after his horse
+    },
+    task(sim, v, e) {
+      if (e.phase === 'mount') return v.id === e.catcher && !e.done.has(v.id) ? task([work(3, 'wave'), doit(() => { e.done.add(v.id); })]) : null;
+      return chaseTask(sim, v, e);
+    },
+    log: ['A knight errant rides into the village.', 'The knight thanks the village and rides on.'],
+  },
 };
 const TURNIP_GROW = DAY * 0.2, TURNIP_PULL = 8, TURNIP_CREW = 6, TURNIP_FOOD = 30;
 const PRAY_T = 12, PRAY_FOLK = 4, BLESS_GROWTH = 0.15, BLESS_FOOD = 6;
 const PLAY_T = DAY * 0.35, MINSTREL_KIDS = 8, MINSTREL_LISTEN = 4, FOLLOW_OUT = 10;
 const SWARM_SPEED = 3.6, FLEE = 1.7, SWIM_T = 6, LOOP_R = 24;
+const CHASERS = 5, LOOSE_SPEED = 3.4, LOOSE_R = 22, CHASE_T = 18, DIVE_R = 1.3, DIVE_T = 1.6;
+const WOLF_R = [20, 35], WOLF_SPEED = 1.8, ALARM_R = 18, DEFENDERS = 4, SCARE_R = 5, LURK_T = 14, FLEE_RUN = 4, WOLF_TAKE = 0.15;
+const TAX = 0.05, HIDERS = 2, PAYERS = 3, COLLECT_T = DAY * 0.3;
+
+// A spot inside a yard (events roll erng, so not animals.js yardSpot) and an animal let go there.
+function yardIn(sim, y) { return sim.toWorld(y, (sim.erng() - 0.5) * y.w * 0.6, (sim.erng() - 0.5) * y.d * 0.6); }
+function letGo(a, yard, sim) {
+  if (yard) [a.x, a.z] = yardIn(sim, yard);
+  Object.assign(a, { rider: 0, out: null, tx: a.x, tz: a.z, moving: false, path: null });
+}
 export const EVENT_KINDS = Object.keys(KINDS);
 export const EVENT_LIMIT = Object.fromEntries(Object.entries(KINDS).map(([k, K]) => [k, K.limit]));
 
@@ -325,6 +593,8 @@ function swimSpot(sim, v) {
   return best && sim.findPath(v.x, v.z, ...best.shore) ? { route: 'water', ...best } : null;
 }
 
+const say = (msg, e) => (typeof msg === 'function' ? msg(e) : msg);
+
 export const EventLife = {
   initEvents() {
     this.erng = mulberry32(this.seed ^ 0x2545f491);
@@ -339,11 +609,11 @@ export const EventLife = {
   // Starts an event of this kind now if it can happen here and now; false otherwise (also while another plays).
   startEvent(kind) {
     const K = KINDS[kind];
-    if (this.event || !K || !K.ok(this)) return false;
+    if (this.event || !K || this.feastAhead() || !K.ok(this)) return false;
     const e = { id: this.nextId++, kind, phase: 'start', x: 0, z: 0, t: 0, phaseT: 0, done: new Set() };
     if (K.start(this, e) === false) { this.visitors = []; return false; }
     this.event = e;
-    this.addLog(K.log[0], true);
+    this.addLog(say(K.log[0], e), true);
     return true;
   },
 
@@ -356,6 +626,7 @@ export const EventLife = {
       if (!kinds.length || !this.startEvent(pick(this.erng, kinds))) this.nextEventT = this.t + EVENT_RETRY;
       return;
     }
+    if (this.feastAhead() && this.dayFrac() > WEDDING[0]) { e.cut = 'wedding'; this.endEvent(); return; }
     e.t += dt;
     const K = KINDS[e.kind];
     for (const p of this.visitors) {
@@ -369,12 +640,24 @@ export const EventLife = {
 
   endEvent() {
     const e = this.event;
-    for (const v of this.villagers) if (v.ev === e.id) { v.ev = 0; if (v.task?.event) abortTask(this, v); }
+    for (const v of this.villagers) if (v.ev === e.id) {
+      v.ev = 0;
+      if (v.task?.event) abortTask(this, v);
+      if (e.shore && this.terrain.water[this.terrain.cellOf(v.x, v.z)]) [v.x, v.z] = e.shore; // cut off mid-swim: out onto the bank
+    }
+    KINDS[e.kind].end?.(this, e);
     this.visitors = [];
     this.event = null;
     this.lastEvent = e;
-    this.addLog(KINDS[e.kind].log[1]);
+    this.addLog(say(KINDS[e.kind].log[1], e));
     this.nextEventT = this.t + this.eventGap();
+  },
+
+  // Today's wedding feast is still to come or under way. No event starts then, and one still running when the feast
+  // begins ends there (updateEvent), so nobody an event pulled misses the feast.
+  feastAhead() {
+    const w = this.wedding;
+    return !!w && w.day === this.dayIndex() && this.dayFrac() < WEDDING[1];
   },
 
   // Into the event; planTask asks eventTask what he does there. soft (an audience): one at a job finishes it first,
