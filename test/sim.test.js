@@ -343,3 +343,51 @@ test('planner: a house starts even when trade projects fill every slot while bed
   sim.planner();
   assert.equal(sim.buildings.filter((b) => b.stage < 5).length, 2, 'only the one house goes over the limit');
 });
+
+test('trades: baking never pushes shop stock above SHOP_CAP', () => {
+  const { sim, v } = lone(7, 'baker');
+  const { x, z } = sim.site;
+  sim.addBuilding('farm', x - 40, z + 40, 0, 5);
+  sim.addBuilding('mill', x + 40, z - 40, 0, 5);
+  const p = sim.findPlot('bakery');
+  const shop = sim.addBuilding('bakery', p.x, p.z, p.rot, 5);
+  shop.stock = SHOP_CAP - 1;
+  sim.res.grain = 12;
+  for (let i = 0; i < 4000 && shop.stock === SHOP_CAP - 1; i++) updateVillager(sim, v, 0.05);
+  assert.equal(shop.stock, SHOP_CAP, 'the counter filled up to the cap');
+  assert.equal(sim.res.grain, 11, 'only the grain that fits was taken');
+});
+
+test('builders: a new project gets its materials while an older site has room in its crew', () => {
+  const { sim, v } = lone(7, 'builder');
+  const { x, z } = sim.site;
+  const old = sim.addBuilding('house', x + 40, z + 40, 0, 1);
+  for (const [r, k] of sim.stageNeeds(old)) old.delivered[r] = k; // ready for crew work
+  const young = sim.addBuilding('butcher', x - 40, z - 40, 0, 0);
+  updateVillager(sim, v, 0.1);
+  assert.equal(young.inTransit.stone, 2, 'stone booked for the new project');
+  assert.equal(old.crew.size, 0, 'the delivery comes before crew work');
+});
+
+test('builders: an unstaffed site gets a worker before an older site fills its crew', () => {
+  const { sim, v } = lone(7, 'builder');
+  const { x, z } = sim.site;
+  const old = sim.addBuilding('house', x + 40, z + 40, 0, 1);
+  const young = sim.addBuilding('house', x - 40, z - 40, 0, 1);
+  for (const b of [old, young]) for (const [r, k] of sim.stageNeeds(b)) b.delivered[r] = k;
+  old.crew.set(-1, 0); // someone already works the older site
+  updateVillager(sim, v, 0.1);
+  assert.ok(young.crew.has(v.id), 'joined the unstaffed site');
+});
+
+test('food: an empty store is topped up from meat, grain and shop stock before the village goes hungry', () => {
+  const sim = createSimulation(7);
+  const { x, z } = sim.site;
+  const shop = sim.addBuilding('bakery', x + 40, z + 40, 0, 5);
+  shop.stock = 30;
+  Object.assign(sim.res, { food: 0, meat: 1, grain: 0.5 }); // two villagers eat 1.6 a day
+  sim.daily();
+  assert.equal(sim.hunger, false, 'not hungry while the counter has bread');
+  assert.equal(sim.res.meat + sim.res.grain, 0, 'raw meat and grain went first');
+  assert.ok(shop.stock < 30, 'the rest came from the counter');
+});

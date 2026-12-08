@@ -225,7 +225,7 @@ function butcherTask(sim, v) {
   if (!b) return null;
   const full = b.stock >= SHOP_CAP;
   if (!full && sim.res.meat >= 1) {
-    const n = Math.min(BATCH, Math.floor(sim.res.meat));
+    const n = Math.min(BATCH, Math.floor(sim.res.meat), Math.ceil((SHOP_CAP - b.stock) / 1.5));
     sim.res.meat -= n;
     const block = sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 1.0);
     const [sx, sz] = workSpot(sim, v, b, ...sim.toWorld(b, -b.w / 2 - 1.0, b.d / 2 - 0.1));
@@ -234,7 +234,7 @@ function butcherTask(sim, v) {
     return task([
       go(sx, sz),
       work(5, 'chop', 'axe', block),
-      doit(() => { done = true; b.stock += n * 1.5; v.load = 'meat'; }),
+      doit(() => { done = true; b.stock = Math.min(SHOP_CAP, b.stock + n * 1.5); v.load = 'meat'; }),
       go(kx, kz),
       doit(() => { v.load = null; }),
     ], () => { if (!done) { sim.res.meat += n; spill(sim, 'meat'); } });
@@ -266,7 +266,7 @@ function bakerTask(sim, v) {
   const b = sim.complete('bakery');
   if (!b) return null;
   if (b.stock >= SHOP_CAP || sim.res.grain < 1) return counterTask(sim, v, b);
-  const n = Math.min(BATCH, Math.floor(sim.res.grain));
+  const n = Math.min(BATCH, Math.floor(sim.res.grain), Math.ceil((SHOP_CAP - b.stock) / 1.5));
   sim.res.grain -= n;
   const [bx, bz] = sim.doorOf(sim.sinkOf('grain'));
   const mill = sim.complete('mill');
@@ -281,7 +281,7 @@ function bakerTask(sim, v) {
     go(ox, oz),
     doit(() => { v.load = null; }),
     work(6, 'kneel', null, oven, () => { b.active = 1; }),
-    doit(() => { done = true; b.stock += n * (mill ? 2 : 1.5); v.load = 'loaves'; }),
+    doit(() => { done = true; b.stock = Math.min(SHOP_CAP, b.stock + n * (mill ? 2 : 1.5)); v.load = 'loaves'; }),
     go(kx, kz),
     doit(() => { v.load = null; }),
   ], () => { if (!done) { sim.res.grain += n; spill(sim, 'grain'); } });
@@ -626,16 +626,14 @@ function builderTask(sim, v) {
   // oldest project first, but houses jump the queue while beds run short
   const first = sim.housingShort() ? 'house' : null;
   const projects = sim.buildings.filter((b) => b.stage < 5).sort((a, b) => (b.type === first) - (a.type === first) || a.id - b.id);
+  // deliveries to every project come first, so a new project gets its materials while older sites fill their crews
+  const gather = new Map(); // project -> raw material it lacks that a builder can fetch himself
   for (const b of projects) {
-    const needs = sim.stageNeeds(b);
-    for (const [res, n] of needs) {
+    for (const [res, n] of sim.stageNeeds(b)) {
       const missing = n - (b.delivered[res] || 0) - (b.inTransit[res] || 0);
       if (missing <= 0) continue;
       if (sim.res[res] < 1) {
-        // gather raw material ourselves
-        if (res === 'logs') return woodcutterTask(sim, v, true);
-        if (res === 'stone') return quarryTask(sim, v, true);
-        if (res === 'planks') return sawyerTask(sim, v, true) || woodcutterTask(sim, v, true);
+        if (!gather.has(b) && (res === 'logs' || res === 'stone' || res === 'planks')) gather.set(b, res);
         continue; // tools / iron: wait for smith or merchant
       }
       const take = Math.min(2, missing, Math.floor(sim.res[res]));
@@ -658,8 +656,17 @@ function builderTask(sim, v) {
         }),
       ]);
     }
-    const missingAny = needs.some(([r, n]) => (b.delivered[r] || 0) < n);
-    if (missingAny) continue;
+  }
+  // an unstaffed site gets its first worker before older sites fill up (houses still lead while beds run short)
+  const crewOrder = projects.map((b, i) => [b, i + (b.crew.size ? projects.length : 0) - (b.type === first ? 2 * projects.length : 0)]).sort((a, c) => a[1] - c[1]);
+  for (const [b] of crewOrder) {
+    // a site short of raw material sends its builder to fetch it
+    const res = gather.get(b);
+    const g = res === 'logs' ? woodcutterTask(sim, v, true)
+      : res === 'stone' ? quarryTask(sim, v, true)
+      : res === 'planks' ? sawyerTask(sim, v, true) || woodcutterTask(sim, v, true) : null;
+    if (g) return g;
+    if (sim.stageNeeds(b).some(([r, n]) => (b.delivered[r] || 0) < n)) continue;
     if (b.crew.size >= CREW_MAX) continue;
     const slot = crewSlot(sim, b, v);
     if (slot < 0) continue;
@@ -686,7 +693,14 @@ function crewSlot(sim, b, v) {
   }
   free.sort((a, c) => a[0] - c[0]);
   // an unreachable spot would fail the walk and be picked again every retry
-  for (const [d, i, x, z] of free) if (d < 0.6 || sim.findPath(v.x, v.z, x, z)) return i;
+  // a failed search costs a full map sweep, so a spot that failed is skipped for a while
+  // shortcut: reachability is judged from whoever asked first; fine while the village is one connected area
+  const bad = (b.badSlots ||= {});
+  for (const [d, i, x, z] of free) {
+    if (bad[i] > sim.t) continue;
+    if (d < 0.6 || sim.findPath(v.x, v.z, x, z)) return i;
+    bad[i] = sim.t + 20;
+  }
   return -1;
 }
 
