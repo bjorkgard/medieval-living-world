@@ -6,17 +6,20 @@ import { Roads, ROAD_WEAR } from './roads.js';
 import { Pathfinder } from './pathfind.js';
 import {
   DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F, PRODUCER,
+  AGE, MAX_POP, stageOf,
 } from './defs.js';
 import { updateVillager, abortTask } from './villagers.js';
 import { initAnimals, updateAnimals, spawnSheep } from './animals.js';
+import { FamilyLife } from './family.js';
 
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
 const STAGE_WORK = [1, 1.2, 1.5, 1.3, 0.6];
 // builder-seconds multiplier so work can be watched: house work 4 * mean STAGE_WORK 1.12 * 20 / 3 builders = ~30 s per stage
 const BUILD_PACE = 20;
-const MAX_POP = 90;
 const PEN_CAP = 8; // sheep per pen from breeding
+const ROAD_SHY = 0.1; // each child or wife in the village makes a road arrival this much rarer
+const FEED_FIRST_POP = 10; // workers before a hungry village puts food jobs ahead of building
 
 export function createSimulation(seed) {
   return new Sim(seed);
@@ -26,12 +29,14 @@ export class Sim {
   constructor(seed) {
     this.seed = seed;
     this.rng = mulberry32(seed);
+    this.frng = mulberry32(seed ^ 0x5f3759df); // family life rolls its own dice, so weddings and births do not reshuffle the rest
     const w = generateWorld(this.rng);
     Object.assign(this, w);
     this.t = DAY * 0.28;
     this.roads = new Roads();
     this.occ = new Int32Array(NN);
     this.reserved = new Uint8Array(NN); // 1 field, 2 pen, 3 wall ring
+    this.room = new Int32Array(NN); // id of the family house whose growth room this cell is kept for
     this.bridgeH = new Float32Array(NN).fill(NaN);
     this.extraCost = new Float32Array(NN);
     this.pf = new Pathfinder((k) => this.costAt(k));
@@ -51,6 +56,9 @@ export class Sim {
     this.weather = { kind: 'clear', cloud: 0.25, precip: 0, target: { cloud: 0.25, precip: 0 }, timer: DAY * 0.8 };
     this.wind = 0.4;
     this.festival = 0;
+    this.wedding = null; // { a, b, day }: the afternoon feast
+    this.funeral = null; // { day, at, guests }
+    this.hike = null; // teens camping out: { id, x, z, rot, members, pitched, until }
     this.harsh = false;
     this.hunger = false;
     this.center = { x: this.site.x, z: this.site.z };
@@ -141,11 +149,12 @@ export class Sim {
       y: 0, stage, delivered: {}, inTransit: {}, work: 0, active: 0, occupants: [], initial: !!def.initial,
       variant: this.rng(), startedT: this.t, cells: [], crew: new Map(), ...extra, // crew: villager id -> work slot
     };
-    if (!def.ring && type !== 'bridge') {
+    if (type === 'graveyard') Object.assign(b, { graves: [], rev: 0 });
+    if (!def.ring && type !== 'bridge' && !extra.onTop) {
       const cells = [...this.rectCells(x, z, rot, b.w, b.d)].filter((k) => k >= 0);
       let sum = 0;
       for (const k of cells) sum += this.terrain.cellH[k];
-      b.y = Math.max(0.4, sum / cells.length);
+      b.y = extra.y ?? Math.max(0.4, sum / cells.length);
       this.terrainDirty.push(this.terrain.flatten(cells, b.y));
       b.cells = cells;
       const block = !def.walk;
@@ -156,6 +165,7 @@ export class Sim {
       }
       this.clearTrees(x, z, Math.hypot(b.w, b.d) / 2 + 4, b);
     }
+    if (type === 'family') this.initFamily(b);
     this.buildings.push(b);
     return b;
   }
@@ -242,8 +252,8 @@ export class Sim {
   onComplete(b) {
     b.doneT = this.t;
     b.crew.clear();
-    const big = !['house'].includes(b.type);
-    this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, big);
+    if (b.owners) this.familyComplete(b);
+    else this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, b.type !== 'house');
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
     if (b.model === 'farm') this.makeFieldsLive(b);
     if (b.model === 'pen') spawnSheep(this, b);
@@ -258,10 +268,14 @@ export class Sim {
     if (HOME_TYPES.has(b.type)) this.rehouse();
   }
 
+  // A family's spare beds are not free for strangers.
   homeCapacity() {
     let c = 0;
-    for (const b of this.buildings) if (b.stage === 5 && DEFS[b.type].cap) c += DEFS[b.type].cap;
+    for (const b of this.buildings) if (b.stage === 5 && this.capOf(b)) c += this.owned(b) ? b.occupants.length : this.capOf(b);
     return c;
+  }
+  freeHome() {
+    return this.buildings.find((b) => b.stage === 5 && this.capOf(b) && !this.owned(b) && b.occupants.length < this.capOf(b));
   }
 
   // Arrivals stop when every bed is taken, so houses go first until there is room to spare.
@@ -271,12 +285,12 @@ export class Sim {
   }
 
   rehouse() {
-    const homes = this.buildings.filter((b) => b.stage === 5 && DEFS[b.type].cap && b.type !== 'tent');
+    const homes = this.buildings.filter((b) => b.stage === 5 && this.capOf(b) && b.type !== 'tent' && !this.owned(b));
     const tent = this.buildings.find((b) => b.type === 'tent');
     for (const v of this.villagers) {
       const h = this.byId(v.home);
       if (h && h.type !== 'tent') continue;
-      const free = homes.find((x) => x.occupants.length < DEFS[x.type].cap);
+      const free = homes.find((x) => x.occupants.length < this.capOf(x));
       if (!free) continue;
       if (h) h.occupants = h.occupants.filter((id) => id !== v.id);
       free.occupants.push(v.id);
@@ -289,15 +303,23 @@ export class Sim {
   }
 
   // ---------- placement ----------
-  plotCheck(type, x, z, rot) {
+  // A cell no new building may cover: taken (unless by own), reserved, kept as another family's growth room,
+  // water or shore, or under a bridge or pier (bridgeH is NaN where there is none, and NaN !== NaN).
+  cellBlocked(k, own = 0) {
+    const T = this.terrain;
+    return k < 0 || (this.occ[k] && this.occ[k] !== own) || this.reserved[k] || (this.room[k] && this.room[k] !== own)
+      || T.water[k] || T.waterDist[k] < 2 || this.bridgeH[k] === this.bridgeH[k];
+  }
+
+  // variant: a family house also needs room for the growth its shape will take.
+  plotCheck(type, x, z, rot, variant) {
     const def = DEFS[type];
     const margin = def.walk ? 1 : 1.8;
     const cells = this.rectCells(x, z, rot, def.w + margin * 2, def.d + margin * 2);
     let lo = Infinity, hi = -Infinity, wear = 0;
     const T = this.terrain;
     for (const k of cells) {
-      if (k < 0 || this.occ[k] || this.reserved[k] || T.water[k] || this.bridgeH[k] === this.bridgeH[k]) return null;
-      if (T.waterDist[k] < 2) return null;
+      if (this.cellBlocked(k)) return null;
       const h = T.cellH[k];
       lo = Math.min(lo, h); hi = Math.max(hi, h);
       wear += this.roads.wear[k];
@@ -305,16 +327,18 @@ export class Sim {
     if (hi - lo > (def.w > 11 ? 4.5 : 3.2) || lo < 0.5) return null;
     const door = this.toWorld({ x, z, rot }, 0, def.d / 2 + 1.5);
     const dk = T.cellOf(door[0], door[1]);
-    if (dk < 0 || this.occ[dk] || T.water[dk]) return null;
+    if (dk < 0 || this.occ[dk] || this.room[dk] || T.water[dk]) return null;
+    if (variant !== undefined && !this.roomFree({ x, z, rot, w: def.w, d: def.d, y: (lo + hi) / 2, variant })) return null;
     const trees = this.treesNear(x, z, Math.max(def.w, def.d) / 2 + 1).filter((t) => t.state === 'standing').length;
     return { range: hi - lo, wear, trees, h: (lo + hi) / 2 };
   }
 
-  findPlot(type) {
+  findPlot(type, variant) {
     const def = DEFS[type];
     const P = this.villagers.length;
-    const c = this.center;
     const maxR = clamp(24 + P * 2.4, 28, 150);
+    const chapel = def.site === 'grave' && (this.complete('church') || this.complete('chapel'));
+    const c = chapel || this.center;
     const T = this.terrain;
     let best = null, bs = Infinity;
     const shore = def.site === 'shore' ? this.shoreCells(c, 120) : null;
@@ -331,6 +355,7 @@ export class Sim {
         if (def.site === 'center') r1 = Math.max(18, maxR * 0.6);
         if (def.site === 'high') { r0 = 25; r1 = Math.max(70, maxR); }
         if (def.site === 'forest') { r0 = 14; r1 = maxR + 15; }
+        if (def.site === 'grave') [r0, r1] = chapel ? [Math.max(chapel.w, chapel.d) / 2 + 5, Math.max(chapel.w, chapel.d) / 2 + 20] : [maxR * 0.75, maxR + 12];
         const a = this.rng() * Math.PI * 2, r = r0 + Math.sqrt(this.rng()) * (r1 - r0);
         x = c.x + Math.cos(a) * r; z = c.z + Math.sin(a) * r;
         rot = Math.atan2(c.x - x, c.z - z) + (this.rng() - 0.5) * 0.5;
@@ -339,7 +364,7 @@ export class Sim {
           if (g) rot = g;
         }
       }
-      const chk = this.plotCheck(type, x, z, rot);
+      const chk = this.plotCheck(type, x, z, rot, variant);
       if (!chk) continue;
       const dist = Math.hypot(x - c.x, z - c.z);
       let score = dist + chk.range * 5 + chk.trees * 0.8 + chk.wear * 0.06 + this.rng() * 6;
@@ -347,7 +372,7 @@ export class Sim {
       if (def.site === 'forest') score -= this.forestCount(x, z) * 0.6 - dist * 0.5;
       if (def.site === 'road') score -= Math.min(60, this.wearAround(x, z, 7)) * 0.4;
       if (def.site === 'open') score += chk.trees * 1.5;
-      if (type === 'house') score += this.crowding(x, z) * 2;
+      if (type === 'house' || type === 'family') score += this.crowding(x, z) * 2;
       if (score < bs) { bs = score; best = { x, z, rot }; }
     }
     return best;
@@ -428,7 +453,8 @@ export class Sim {
     }
   }
 
-  spawnVillager(x, z, female) {
+  // Settlers and road arrivals are grown adults, skewed young; births pass age 0.
+  spawnVillager(x, z, female, age) {
     const names = female ? NAMES_F : NAMES_M;
     let name = pick(this.rng, names);
     for (let i = 0; i < 6 && this.usedNames.has(name); i++) name = pick(this.rng, names);
@@ -436,8 +462,9 @@ export class Sim {
     const v = {
       id: this.nextId++, name, female, x, z, heading: this.rng() * 6.28, job: 'settler', home: 0, task: null, wait: 0,
       anim: 'idle', load: null, tool: null, visible: true, inBoat: 0, carry: null, look: this.rng(), speed: 2.5 + this.rng() * 0.4,
-      cell: -1, animT: 0,
+      cell: -1, animT: 0, age, spouse: 0, parents: null,
     };
+    v.age ??= AGE.ADULT + v.look ** 2 * 6; // from the look roll: no extra rng draw, so the village before families plays as it did
     this.villagers.push(v);
     return v;
   }
@@ -458,7 +485,7 @@ export class Sim {
       const cells = this.rectCells(x, z, farm.rot, fw, fd);
       let ok = true, lo = Infinity, hi = -Infinity;
       for (const k of cells) {
-        if (k < 0 || this.occ[k] || this.reserved[k] || T.water[k] || T.waterDist[k] < 2) { ok = false; break; }
+        if (this.cellBlocked(k)) { ok = false; break; }
         lo = Math.min(lo, T.cellH[k]); hi = Math.max(hi, T.cellH[k]);
       }
       if (!ok || hi - lo > 4) continue;
@@ -557,6 +584,7 @@ export class Sim {
 
   // ---------- planner ----------
   planner() {
+    this.planFamilies();
     const P = this.villagers.length;
     const active = this.buildings.filter((b) => b.stage < 5);
     const maxProjects = 1 + Math.floor(P / 7);
@@ -625,7 +653,12 @@ export class Sim {
   }
 
   assignJobs() {
-    const P = this.villagers.length;
+    // children, teens and elders take no job (their stage name stands in for one); quotas scale with the
+    // workforce P, food with every mouth M
+    const M = this.villagers.length;
+    const workers = this.villagers.filter((v) => v.age >= AGE.ADULT && v.age < AGE.ELDER);
+    for (const v of this.villagers) if (v.age < AGE.ADULT || v.age >= AGE.ELDER) v.job = stageOf(v.age);
+    const P = workers.length;
     const projects = this.buildings.filter((b) => b.stage < 5).length;
     const season = this.seasonIndex();
     const docks = this.completeAll('dock').length;
@@ -633,11 +666,14 @@ export class Sim {
     const fields = this.fields.filter((f) => f.live).length;
     const pens = this.completeAll('pen').length;
     const sawmill = this.complete('sawmill') || this.complete('sawpit');
-    const foodLow = this.res.food < P * 4;
+    const foodLow = this.res.food < M * 4;
     const want = [];
     const add = (job, n) => { if (n > 0) want.push([job, n]); };
     // up to a full crew (10) per project, capped so food and wood jobs still get villagers
-    add('builder', projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0);
+    const builders = projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0;
+    // a hungry village fills its food jobs before its building crews; a small camp keeps building its first food sites
+    const feedFirst = this.hunger && P >= FEED_FIRST_POP;
+    if (!feedFirst) add('builder', builders);
     add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
     add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
     // the smith and one per trade building go ahead of the food quota, so a large crew cannot crowd them out
@@ -655,17 +691,18 @@ export class Sim {
       ['shepherd', pens],
     ];
     if (this.complete('weaver')) foodSlots.unshift(foodSlots.pop()); // the weaver lives on the shepherd's wool
-    let foodWant = Math.ceil(P / 2.6) + (foodLow ? 2 : 0);
+    let foodWant = Math.ceil(M / 2.6) + (foodLow ? 2 : 0);
     for (const [job, slots] of foodSlots) {
       const n = Math.min(slots, foodWant);
       add(job, n);
       foodWant -= n;
     }
+    if (feedFirst) add('builder', builders);
     add('quarrier', P >= 3 ? 1 + (P >= 12) + (P >= 26) : 0);
     // priority-truncated quotas, then stable assignment (keep current job if still wanted)
     let left = P;
     for (const w of want) { w[1] = Math.min(w[1], left); left -= w[1]; }
-    const pool = new Set(this.villagers);
+    const pool = new Set(workers);
     const count = new Map();
     for (const [job, n] of want) {
       let c = 0;
@@ -689,19 +726,25 @@ export class Sim {
     if (P >= MAX_POP) return;
     const free = this.homeCapacity() - P;
     if (free < 1 || this.res.food < P * 1.5 || this.hunger) return;
-    const p = this.seasonIndex() === 3 ? 0.25 : 0.75;
+    // fewer strangers come once the village raises its own families
+    const fam = this.villagers.filter((v) => v.age < AGE.ADULT || (v.female && v.spouse)).length;
+    const p = (this.seasonIndex() === 3 ? 0.25 : 0.75) / (1 + fam * ROAD_SHY);
     if (this.rng() > p) return;
     const n = free >= 2 && this.rng() < 0.45 ? 2 : 1;
     const e = this.entry;
     const names = [];
     for (let i = 0; i < n; i++) {
       const v = this.spawnVillager(e.x + (this.rng() - 0.5) * 3, e.z + (this.rng() - 0.5) * 3, this.rng() < 0.45);
-      const home = this.buildings.find((b) => b.stage === 5 && DEFS[b.type].cap && b.occupants.length < DEFS[b.type].cap);
+      const home = this.freeHome();
       if (home) { home.occupants.push(v.id); v.home = home.id; }
       v.arriving = true;
       names.push(v.name);
     }
     this.addLog(n === 2 ? `${names[0]} and ${names[1]} come walking along the road.` : `${names[0]} comes walking along the road.`);
+    this.popCheck();
+  }
+
+  popCheck() {
     const P2 = this.villagers.length;
     const ms = [5, 10, 15, 20, 30, 40, 50, 60, 75];
     for (const m of ms) if (P2 >= m && this.popMilestone < m) {
@@ -713,7 +756,8 @@ export class Sim {
   // ---------- daily / seasonal ----------
   daily() {
     const P = this.villagers.length;
-    this.res.food -= P * 0.8 * (this.harsh ? 1.5 : 1); // 0.4 per 28 s day, kept per sim-second at the 56 s day
+    const mouths = P - this.children().length * 0.5; // children eat half
+    this.res.food -= mouths * 0.8 * (this.harsh ? 1.5 : 1); // 0.4 per 28 s day, kept per sim-second at the 56 s day
     // an empty store is topped up from raw meat and grain, then from the shop counters, before anyone goes hungry
     const shops = [this.complete('butcher'), this.complete('bakery')].filter(Boolean);
     for (const [o, k] of [[this.res, 'meat'], [this.res, 'grain'], ...shops.map((b) => [b, 'stock'])]) {
@@ -733,6 +777,7 @@ export class Sim {
       return Math.hypot(x - this.center.x, z - this.center.z) < R;
     });
     this.arrivals();
+    this.familyDaily();
     // sheep breed in spring
     if (this.seasonIndex() === 0) for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < PEN_CAP && this.rng() < 0.5) spawnSheep(this, pen, 1);
     if (this.festival > 0) this.festival--;
@@ -833,7 +878,7 @@ export class Sim {
     this.updateFields(dt);
     this.updateTrees(dt);
     for (const b of this.buildings) if (b.active > 0) b.active -= dt;
-    for (const v of this.villagers) updateVillager(this, v, dt);
+    for (const v of this.villagers) { v.age += dt / YEAR; updateVillager(this, v, dt); }
     updateAnimals(this, dt);
   }
 
@@ -855,5 +900,7 @@ export class Sim {
     };
   }
 }
+
+Object.assign(Sim.prototype, FamilyLife);
 
 export { abortTask, ROAD_WEAR };

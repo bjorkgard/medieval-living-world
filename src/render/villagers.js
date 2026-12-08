@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mulberry32 } from '../core/rng.js';
 import { Kit, MATS } from './kit.js';
 import { DAY } from '../sim/defs.js';
+import { SWING_ROPE, SEESAW_ARM, swingAngle, seesawTilt } from './models.js';
 
 const BODY = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
 
@@ -38,10 +39,14 @@ function skinTo(g, i) {
   g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(w, 4));
 }
 
+// Children are small, teens nearly grown.
+const ageScale = (a) => (a >= 4 ? 1 : a >= 2.5 ? 0.8 + (0.15 * (a - 2.5)) / 1.5 : 0.55 + (0.2 * Math.max(0, a - 0.5)) / 2);
+
 function makeFigure(v) {
   const rng = mulberry32(Math.floor(v.look * 1e9));
   const skin = SKIN[Math.floor(rng() * SKIN.length)];
-  const hair = HAIR[Math.floor(rng() * HAIR.length)];
+  const hair0 = HAIR[Math.floor(rng() * HAIR.length)];
+  const hair = v.elder ? 0xc8c4bc : hair0; // elders go grey
   const tunic = v.female ? DRESSES[Math.floor(rng() * DRESSES.length)] : TUNICS[Math.floor(rng() * TUNICS.length)];
   const hose = [0x4a3a2a, 0x3a3a3a, 0x5a4a3a, 0x6a5a4a][Math.floor(rng() * 4)];
   const P = MATS.plain;
@@ -111,8 +116,8 @@ function makeFigure(v) {
   front.position.set(0, 0.66, 0); // front loads hang 0.62 below this, at hand height
   f.chest.add(back, front);
   const phase = rng() * 6;
-  const vary = { cad: 0.9 + rng() * 0.2, stride: 0.9 + rng() * 0.2, arm: 0.8 + rng() * 0.4, lean: rng() * 0.06 - 0.01 };
-  return { ...f, root, hand, back, front, phase, vary, seed: rng() * 100, sp: 0, tgt: {}, pose: null, key: '', ease: 1, tool: null, load: null, toolObj: null, loadObj: null, last: [v.x, v.z] };
+  const vary = { cad: 0.9 + rng() * 0.2, stride: 0.9 + rng() * 0.2, arm: 0.8 + rng() * 0.4, lean: rng() * 0.06 - 0.01 + (v.elder ? 0.2 : 0) }; // elders stoop
+  return { ...f, elder: !!v.elder, body: mesh, root, hand, back, front, phase, vary, seed: rng() * 100, sp: 0, tgt: {}, pose: null, key: '', ease: 1, tool: null, load: null, toolObj: null, loadObj: null, last: [v.x, v.z] };
 }
 
 // ------------- tools and loads (shared geometry) -------------
@@ -428,6 +433,21 @@ export class VillagersView {
         T.hy = t * 2; T.cy = 0.2 * c; T.cr = 0.1 * c; T.ny = -0.1 * c;
         break;
       }
+      case 'run': // tag: elbows bent, arms pumping, leaning into it
+        if (moving) { T.al *= 1.6; T.ar *= 1.6; T.el = T.er = -1.4; T.cx += 0.2; }
+        break;
+      case 'swing': { // sitting on the seat, hands on the ropes, legs pumping with the swing
+        const c = swingAngle(this.sim.t) * 2;
+        T.sit = 1; T.tl = T.tr = -1.5; T.kl = T.kr = 1.0 - 0.6 * c; T.tlz = -0.08; T.trz = 0.08;
+        T.al = T.ar = -2.5; T.el = T.er = -0.25; T.alz = 0.1; T.arz = -0.1; T.cx = -0.15 * c;
+        break;
+      }
+      case 'seesaw': { // astride the plank end, hands on the handle
+        const c = seesawTilt(this.sim.t) / 0.18;
+        T.sit = 1; T.tl = T.tr = -1.4; T.kl = T.kr = 1.3 + 0.3 * c; T.tlz = -0.25; T.trz = 0.25;
+        T.al = T.ar = -1.1; T.el = T.er = -0.6; T.alz = 0.15; T.arz = -0.15; T.cx = 0.1 - 0.1 * c;
+        break;
+      }
       case 'wave':
         T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
         T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;
@@ -445,6 +465,23 @@ export class VillagersView {
     pose(f, P);
   }
 
+  // A figure's body geometry and skeleton are its own; tools and loads are shared, so they stay.
+  dropFigure(f) {
+    this.scene.remove(f.root);
+    f.body.geometry.dispose();
+    f.body.skeleton.dispose();
+  }
+
+  // A child on the swing or seesaw rides it (models.js playfield): seat height and the swing's sweep.
+  ride(f, v, scale) {
+    const p = f.root.position, sit = 0.31 * scale; // pelvis height when sitting (pose sit = 1)
+    if (v.anim === 'swing') {
+      const a = swingAngle(this.sim.t), out = -SWING_ROPE * Math.sin(a);
+      p.x += Math.sin(v.heading) * out; p.z += Math.cos(v.heading) * out;
+      p.y += 2.4 - SWING_ROPE * Math.cos(a) + 0.03 - sit;
+    } else if (v.anim === 'seesaw') p.y += 0.49 - SEESAW_ARM * Math.sin(seesawTilt(this.sim.t)) - sit;
+  }
+
   update(dt, camera) {
     const sim = this.sim;
     this.camPos.copy(camera.position);
@@ -452,6 +489,7 @@ export class VillagersView {
     for (const v of sim.villagers) {
       seen.add(v.id);
       let f = this.figs.get(v.id);
+      if (f && f.elder !== !!v.elder) { this.dropFigure(f); f = null; } // grown old: grey and stooped
       if (!f) {
         f = makeFigure(v);
         this.scene.add(f.root);
@@ -460,6 +498,9 @@ export class VillagersView {
       // position first: the distance cull must use where the villager is now, not where the figure was last drawn
       const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
       f.root.position.set(v.x, y, v.z);
+      const scale = ageScale(v.age);
+      f.root.scale.setScalar(scale);
+      this.ride(f, v, scale);
       const far = this.camPos.distanceToSquared(f.root.position) > 200 * 200;
       f.root.visible = v.visible && !far;
       if (!f.root.visible) continue;
@@ -472,7 +513,7 @@ export class VillagersView {
       this.setProp(f, 'load', v.load);
       this.animate(f, v, dt, moving, Math.min(3, speed / 2.2));
     }
-    for (const [id, f] of this.figs) if (!seen.has(id)) { this.scene.remove(f.root); this.figs.delete(id); }
+    for (const [id, f] of this.figs) if (!seen.has(id)) { this.dropFigure(f); this.figs.delete(id); }
 
     for (const d of sim.deer) {
       let r = this.deer.get(d.id);

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, SEASON, DAY, abortTask } from '../src/sim/sim.js';
 import { updateVillager, crewPoint } from '../src/sim/villagers.js';
-import { TRADE_CAP, SHOP_CAP } from '../src/sim/defs.js';
+import { TRADE_CAP, SHOP_CAP, YEAR, JOB_LABEL, stageOf } from '../src/sim/defs.js';
 
 const SIM_SECONDS = 15 * 60 * 5; // 15 min real time at 5x
 const SEEDS = [1, 42, 1337, 2024, 90210, 777];
@@ -205,6 +205,15 @@ for (const seed of TRADE_SEEDS) {
     assert.ok(worstWait < SEASON * 2, `worst wait ${worstWait.toFixed(0)} s`);
   });
 
+  test(`family seed ${seed}: couples marry, children are born and get a playfield, and none of them work`, () => {
+    const { sim } = tradeRun(seed);
+    assert.ok(sim.villagers.some((v) => v.spouse), 'a married couple');
+    const kids = sim.villagers.filter((v) => v.parents);
+    assert.ok(kids.length > 0, 'children born in the village');
+    assert.ok(sim.complete('playfield'), 'playfield built');
+    for (const v of sim.villagers) if (stageOf(v.age) !== 'adult') assert.ok(!JOB_LABEL[v.job], `${stageOf(v.age)} works as ${v.job}`);
+  });
+
   test(`trades seed ${seed}: trade goods stay bounded`, () => {
     const { max } = tradeRun(seed);
     for (const k of GOODS) assert.ok(max[k] <= TRADE_CAP, `${k} peaked at ${max[k].toFixed(1)}`);
@@ -390,4 +399,198 @@ test('food: an empty store is topped up from meat, grain and shop stock before t
   assert.equal(sim.hunger, false, 'not hungry while the counter has bread');
   assert.equal(sim.res.meat + sim.res.grain, 0, 'raw meat and grain went first');
   assert.ok(shop.stock < 30, 'the rest came from the counter');
+});
+
+// ---------------------------------------------------------------- family life
+// A village of n adults (alternating men and women) beside the camp; only the calls each test makes run.
+function village(n, seed = 7) {
+  const sim = createSimulation(seed);
+  const { x, z } = sim.site;
+  while (sim.villagers.length < n) sim.spawnVillager(x + (sim.villagers.length % 5), z + 2, sim.villagers.length % 2 === 1);
+  return sim;
+}
+// A completed family house for a married couple, both moved in.
+function familyHome(sim, variant = 0.5) {
+  const [a, b] = sim.villagers.filter((v) => !v.female).slice(0, 1).concat(sim.villagers.filter((v) => v.female).slice(0, 1));
+  a.spouse = b.id; b.spouse = a.id;
+  const p = sim.findPlot('family');
+  const h = sim.addBuilding('family', p.x, p.z, p.rot, 5, { owners: [a.id, b.id], variant });
+  for (const v of [a, b]) {
+    const old = sim.byId(v.home);
+    if (old) old.occupants = old.occupants.filter((id) => id !== v.id);
+    h.occupants.push(v.id); v.home = h.id; v.familyHome = h.id;
+  }
+  return { a, b, h };
+}
+
+test('family: villagers age through baby, child, teen, adult and elder; only adults take jobs', () => {
+  const sim = village(8);
+  for (const v of sim.villagers) assert.ok(v.age >= 4 && v.age <= 10, `adult spawn age ${v.age}`);
+  const [baby, child, teen, elder] = sim.villagers.slice(4);
+  baby.age = 0.4995; child.age = 1; teen.age = 3; elder.age = 14;
+  assert.deepEqual([baby, child, teen, elder, sim.villagers[0]].map((v) => stageOf(v.age)), ['baby', 'child', 'teen', 'elder', 'adult']);
+  const age0 = sim.villagers[0].age;
+  for (let i = 0; i < 20; i++) sim.update(0.1);
+  assert.ok(Math.abs(sim.villagers[0].age - age0 - 2 / YEAR) < 1e-6, 'age advances by dt / YEAR');
+  assert.equal(stageOf(baby.age), 'child', 'the baby grew into a child');
+  const p = sim.findPlot('house');
+  sim.addBuilding('house', p.x, p.z, p.rot, 0); // a project, so builders are wanted
+  sim.assignJobs();
+  for (const v of [child, teen, elder]) assert.ok(!JOB_LABEL[v.job], `${stageOf(v.age)} has no job (${v.job})`);
+  for (const v of sim.villagers.slice(0, 4)) assert.ok(JOB_LABEL[v.job], `adult has a job (${v.job})`);
+  for (let i = 0; i < 600; i++) sim.update(0.1);
+  for (const b of sim.buildings) for (const id of b.crew.keys()) assert.ok(![child, teen, elder].some((v) => v.id === id), 'no child or elder in a crew');
+});
+
+test('family: marriage needs 10 villagers, links spouses and plans their family house', () => {
+  const small = village(9);
+  small.matchmake(1);
+  assert.ok(small.villagers.every((v) => !v.spouse), 'no marriage below 10 villagers');
+  const sim = village(10);
+  sim.matchmake(1);
+  const wed = sim.villagers.filter((v) => v.spouse);
+  assert.equal(wed.length, 2, 'one couple');
+  const [a, b] = wed;
+  assert.ok(a.spouse === b.id && b.spouse === a.id && a.female !== b.female, 'spouses linked, man and woman');
+  assert.ok(sim.log.some((e) => e.msg.includes('fallen in love')), 'love logged');
+  assert.ok(sim.wedding && [sim.wedding.a, sim.wedding.b].includes(a.id), 'wedding feast set');
+  const homes = [a.home, b.home];
+  sim.planner();
+  const site = sim.buildings.find((x) => x.type === 'family');
+  assert.ok(site && site.stage < 5, 'family house project started');
+  assert.deepEqual([...site.owners].sort(), [a.id, b.id].sort(), 'owned by the couple');
+  assert.deepEqual([a.home, b.home], homes, 'they keep their homes until it is done');
+  site.stage = 4;
+  sim.addWork(site, 1e6);
+  assert.ok(a.home === site.id && b.home === site.id && site.occupants.length === 2, 'both move in on completion');
+});
+
+test('family: a pregnancy ends in a child living in the parents\' house', () => {
+  const sim = village(10);
+  const { a, b, h } = familyHome(sim);
+  sim.conceive(1);
+  assert.ok(b.pregnant, 'the wife is expecting');
+  assert.ok(b.pregnant.due - sim.t > SEASON * 0.8, 'birth about a season later');
+  const n = sim.villagers.length;
+  b.pregnant.due = sim.t;
+  sim.deliver();
+  assert.equal(sim.villagers.length, n + 1, 'one more villager');
+  const kid = sim.villagers[n];
+  assert.equal(kid.age, 0);
+  assert.equal(kid.home, h.id);
+  assert.ok(h.occupants.includes(kid.id), 'listed in the house');
+  assert.deepEqual(kid.parents, [b.id, a.id]);
+  assert.ok(!b.pregnant, 'no longer expecting');
+  assert.ok(sim.log.some((e) => e.msg.includes(kid.name)), 'birth logged');
+});
+
+test('family: a crowded family house is extended to the next level with more room', () => {
+  const sim = village(10);
+  const { a, b, h } = familyHome(sim);
+  assert.equal(h.level, 1);
+  const cap1 = sim.capOf(h);
+  for (let i = 0; i < 3; i++) {
+    const k = sim.spawnVillager(h.x, h.z, i % 2 === 0);
+    k.age = 1; k.parents = [b.id, a.id]; k.home = h.id; h.occupants.push(k.id);
+  }
+  assert.ok(h.occupants.length > cap1, 'over capacity');
+  sim.planner();
+  const ext = sim.buildings.find((x) => x.type === 'extension' && x.of === h.id);
+  assert.ok(ext, 'extension queued');
+  ext.stage = 4;
+  sim.addWork(ext, 1e6);
+  assert.equal(h.level, 2);
+  assert.ok(sim.capOf(h) > cap1, `capacity grew ${cap1} -> ${sim.capOf(h)}`);
+  assert.ok(!sim.buildings.includes(ext), 'extension merged into the house');
+  assert.equal(h.parts.length, 1);
+});
+
+test('family: houses grow in at least three shapes, and a blocked footprint grows taller', () => {
+  const sim = village(10);
+  const kinds = new Set();
+  for (const variant of [0.1, 0.5, 0.9]) {
+    const p = sim.findPlot('family');
+    const h = sim.addBuilding('family', p.x, p.z, p.rot, 5, { variant });
+    kinds.add(sim.planExtension(h).part.kind);
+  }
+  assert.ok(kinds.size >= 3, `growth shapes ${[...kinds]}`);
+  const p = sim.findPlot('family');
+  const h = sim.addBuilding('family', p.x, p.z, p.rot, 5, { variant: 0.5 });
+  assert.notEqual(h.shape, 'tall');
+  for (const k of sim.rectCells(h.x, h.z, h.rot, h.w + 14, h.d + 14)) if (k >= 0 && !sim.occ[k]) sim.occ[k] = 999;
+  assert.equal(sim.planExtension(h).part.kind, 'tall', 'boxed in: an extra storey instead');
+});
+
+test('family: an old villager dies, leaves a widow, a free bed and a headstone', () => {
+  const sim = village(4);
+  const [a, b] = sim.villagers;
+  a.spouse = b.id; b.spouse = a.id;
+  a.age = 18.2;
+  const home = sim.byId(a.home);
+  sim.mortality();
+  assert.ok(!sim.villagers.includes(a), 'removed');
+  assert.ok(!home.occupants.includes(a.id), 'bed freed');
+  assert.ok(b.widowed && !b.spouse, 'spouse widowed');
+  const yard = sim.buildings.find((x) => x.type === 'graveyard');
+  assert.ok(yard, 'graveyard made on the first death');
+  assert.equal(yard.graves.length, 1);
+  assert.equal(yard.graves[0].name, a.name);
+  assert.ok(sim.log.some((e) => e.msg.includes(a.name)), 'death logged');
+  sim.t = sim.funeral.day * DAY + DAY * 0.35; // the funeral morning
+  const [gx, gz] = sim.funeral.at;
+  let near = false;
+  for (let i = 0; i < 3000 && !near; i++) { updateVillager(sim, b, 0.05); near = b.anim === 'idle' && Math.hypot(b.x - gx, b.z - gz) < 4; }
+  assert.ok(near, 'the widow stands at the grave');
+});
+
+test('family: a family house keeps room to grow, so long and wing extensions still fit in a crowded village', () => {
+  const sim = village(10);
+  const houses = [];
+  for (const variant of [0.4, 0.6, 0.7, 0.9]) { // long, long, wing, wing
+    const p = sim.findPlot('family', variant);
+    houses.push(sim.addBuilding('family', p.x, p.z, p.rot, 5, { variant }));
+  }
+  for (let i = 0; i < 25; i++) { const p = sim.findPlot('house'); if (p) sim.addBuilding('house', p.x, p.z, p.rot, 5); }
+  for (const h of houses) for (let n = 1; n <= 2; n++) {
+    const ext = sim.planExtension(h);
+    assert.equal(ext.part.kind, h.shape, `growth step ${n} of a ${h.shape} house`);
+    ext.stage = 4;
+    sim.addWork(ext, 1e6);
+  }
+  for (const h of houses) {
+    const [p, q] = h.parts;
+    assert.ok(Math.abs(p.lx - q.lx) >= (p.w + q.w) / 2 || Math.abs(p.lz - q.lz) >= (p.d + q.d) / 2, `the ${h.shape} parts do not overlap`);
+    assert.equal(new Set(h.cells).size, h.cells.length, `the ${h.shape} house lists each cell once`);
+  }
+});
+
+test('family: a couple keeps having children and their house grows to the third level', () => {
+  const sim = village(10);
+  const { b, h } = familyHome(sim);
+  sim.res.food = 1000;
+  let day = 0;
+  for (; day < 100 && h.level < 3; day++) {
+    sim.t += DAY;
+    sim.deliver();
+    sim.conceive();
+    sim.planFamilies();
+    const ext = sim.buildings.find((x) => x.type === 'extension' && x.of === h.id);
+    if (ext) { ext.stage = 4; sim.addWork(ext, 1e6); }
+  }
+  assert.equal(h.level, 3, `level ${h.level} after ${day} days, ${b.kids || 0} children`);
+  assert.ok(b.kids >= 4, `${b.kids} children`);
+  assert.ok(sim.capOf(h) >= h.occupants.length, 'everyone has a bed');
+});
+
+test('family: children at the playfield swing, seesaw, dig or run, never sit as if fishing', () => {
+  const sim = village(10);
+  const p = sim.findPlot('playfield');
+  sim.addBuilding('playfield', p.x, p.z, p.rot, 5);
+  const kids = sim.villagers.slice(2, 6);
+  for (const k of kids) k.age = 1.5;
+  sim.t = sim.dayIndex() * DAY + DAY * 0.3; // morning, no feast
+  const anims = new Set();
+  for (let i = 0; i < 6000; i++) for (const k of kids) { updateVillager(sim, k, 0.05); anims.add(k.anim); }
+  assert.ok(!anims.has('fish'), `anims ${[...anims]}`);
+  for (const a of ['swing', 'seesaw', 'run']) assert.ok(anims.has(a), `${a} seen (${[...anims]})`);
 });

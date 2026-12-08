@@ -1,10 +1,12 @@
 // Syncs sim buildings to staged 3D models; palisade / stone wall rings; resource piles; campfire.
 import * as THREE from 'three';
-import { buildModel } from './models.js';
+import { buildModel, swingAngle, seesawTilt } from './models.js';
 import { Kit, MATS } from './kit.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const _v = new THREE.Vector3();
+const ANIMATED = ['sign', 'sails', 'wheel', 'flag', 'swing', 'seesaw']; // model parts that move on their own, shown once complete
+const riding = (sim, anim) => sim.villagers.some((v) => v.anim === anim && v.visible);
 
 export class BuildingsView {
   constructor(scene, sim, effects, vegetation) {
@@ -173,7 +175,7 @@ export class BuildingsView {
     root.position.set(b.x, b.y, b.z);
     root.rotation.y = b.rot;
     for (const g of m.groups) root.add(g);
-    for (const k of ['sign', 'sails', 'wheel', 'flag']) if (m[k]) root.add(m[k]);
+    for (const k of ANIMATED) if (m[k]) root.add(m[k]);
     this.scene.add(root);
     root.updateMatrixWorld(true);
     const toWorld = (p) => root.localToWorld(_v.set(...p)).toArray();
@@ -200,7 +202,7 @@ export class BuildingsView {
     g[0].visible = st <= 1;
     for (let i = 1; i <= 5; i++) g[i].visible = st >= i;
     g[6].visible = st < 5;
-    for (const k of ['sign', 'sails', 'wheel', 'flag']) if (view.m[k]) view.m[k].visible = st >= 5;
+    for (const k of ANIMATED) if (view.m[k]) view.m[k].visible = st >= 5;
     if (st >= 5 && !view.merged) this.mergeFinished(view);
     if (st >= 5 && !view.anchors) {
       view.anchors = true;
@@ -237,15 +239,49 @@ export class BuildingsView {
     view.m.groups = [out];
   }
 
+  dispose(id, v) {
+    const root = v.root || v.group;
+    this.scene.remove(root);
+    // geometry is per-building (Kit clones); materials are shared MATS, so keep them
+    root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); });
+    this.effects.removeOwner(id);
+    this.views.delete(id);
+  }
+
+  // The small tent teens pitch on a hike, there while the camp lasts.
+  updateHikeTent() {
+    const h = this.sim.hike;
+    const id = h && h.pitched ? h.id : 0;
+    if (this.tentId === id) return;
+    if (this.tent) {
+      this.scene.remove(this.tent);
+      this.tent.traverse((o) => o.geometry && o.geometry.dispose());
+      this.tent = null;
+    }
+    this.tentId = id;
+    if (!id) return;
+    const m = buildModel({ model: 'tent', variant: 0.5, id, w: 4, d: 4 }, this.sim);
+    const root = new THREE.Group();
+    for (const g of m.groups) root.add(g);
+    root.scale.setScalar(0.65);
+    root.position.set(h.x, this.sim.terrain.heightAt(h.x, h.z), h.z);
+    root.rotation.y = h.rot;
+    this.scene.add(root);
+    this.tent = root;
+  }
+
   update(dt, time) {
     const sim = this.sim;
     const seen = new Set();
     for (const b of sim.buildings) {
       seen.add(b.id);
       let v = this.views.get(b.id);
+      // a family house that grew or a graveyard with a new headstone is rebuilt
+      if (v && v.rev !== (b.rev || 0)) { this.dispose(b.id, v); v = null; }
       if (!v) {
         v = this.create(b);
         if (!v) continue;
+        v.rev = b.rev || 0;
         this.views.set(b.id, v);
       }
       if (v.ring) {
@@ -260,16 +296,12 @@ export class BuildingsView {
       if (m.wheel && b.stage >= 5) m.wheel.rotation.z -= dt * 0.9;
       if (m.sign) m.sign.rotation.x = Math.sin(time * 1.3) * 0.12 * (0.5 + sim.wind);
       if (m.flag) m.flag.rotation.y = Math.sin(time * 2.1) * 0.25 * (0.4 + sim.wind) + 0.2;
+      // swing and seesaw move only while a child rides them, and settle when left
+      if (m.swing) m.swing.rotation.x = riding(sim, 'swing') ? swingAngle(sim.t) : m.swing.rotation.x * Math.exp(-dt * 1.5);
+      if (m.seesaw && riding(sim, 'seesaw')) m.seesaw.rotation.z = seesawTilt(sim.t);
     }
-    for (const [id, v] of this.views) {
-      if (seen.has(id)) continue;
-      const root = v.root || v.group;
-      this.scene.remove(root);
-      // geometry is per-building (Kit clones); materials are shared MATS, so keep them
-      root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); });
-      this.effects.removeOwner(id);
-      this.views.delete(id);
-    }
+    for (const [id, v] of this.views) if (!seen.has(id)) this.dispose(id, v);
+    this.updateHikeTent();
     this.pileT -= dt;
     if (this.pileT <= 0) { this.pileT = 0.4; this.updatePiles(); }
   }

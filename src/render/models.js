@@ -1,7 +1,7 @@
 // Procedural building models. Each model returns six stage groups
 // (0 stakes, 1 foundation, 2 frame, 3 walls, 4 roof, 5 details) + construction props + effect anchors.
 import * as THREE from 'three';
-import { Kit, MATS } from './kit.js';
+import { Kit, MATS, mat4 } from './kit.js';
 import { mulberry32 } from '../core/rng.js';
 
 const TIMBER = 0x8a7060, WOOD = 0xb89a78;
@@ -214,6 +214,157 @@ function house(b, rng) {
   if (rng() < 0.5) K[5].box(MATS.planks, 1.4, 0.08, 0.35, doorX + 1.6, 0.45, d / 2 + 0.55, { color: 0xb09070, ts: 1 });
   props(K[6], w, d, rng);
   return { K, smoke: [smoke], lights: [[doorX + 0.75, y0 + 2.1, d / 2 + 0.3]] };
+}
+
+// ---------------------------------------------------------------- family life
+// A view of kit K that places every part at a local offset and turn (annexes of a family house).
+function placed(K, x, z, ry = 0) {
+  const T = mat4(x, 0, z, 0, ry, 0);
+  const P = Object.create(K);
+  P.add = (mat, g, color, m) => K.add(mat, g, color, m ? T.clone().multiply(m) : T);
+  return P;
+}
+
+// Colours and roof of a family house from its variant, so its extensions match it.
+function familyLook(h) {
+  const k = Math.floor(h.variant * 9973);
+  return {
+    tint: [0xffffff, 0xf6ead0, 0xf0e0c8, 0xfff4e0, 0xe8e4dc, 0xf4dcc8][k % 6],
+    shutter: [0x5f7f4f, 0x4f6a8a, 0x8a4a3a, 0x7a6a40, 0x6a4a6a][k % 5],
+    roof: k % 7 < 4 ? MATS.thatch : MATS.shingle,
+    porch: k % 3 === 0,
+    shed: k % 4 === 1,
+  };
+}
+const FH = 2.5, FY = 0.45; // family house storey height and floor
+const storeyTop = (n) => FY + FH + (n - 1) * (0.18 + FH * 0.95);
+
+// One-storey annex (long or wing extension) centred on the part's local spot; a wing turns its ridge across the house.
+function annex(K, p, look, rng) {
+  const wing = p.kind === 'wing';
+  const S = K.map((k) => placed(k, p.lx, p.lz, wing ? Math.PI / 2 : 0));
+  const aw = wing ? p.d : p.w, ad = wing ? p.w : p.d, H = FH * 0.9;
+  plinth(S[1], aw, ad, FY);
+  storey(S[2], S[3], aw, ad, H, FY, { plaster: look.tint, shutter: look.shutter, flowers: true }, rng);
+  const rise = gableRoof(S[4], look.roof, aw, ad, FY + H, { over: 0.3 });
+  gables(S[2], S[3], aw, ad, FY + H, rise, look.tint);
+  return S;
+}
+
+// Family house: level 1 looks vary (porch, woodshed, roof, colours); each growth step adds a storey, a longer end or a wing.
+function family(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, look = familyLook(b);
+  const parts = b.parts || [];
+  const storeys = 1 + parts.filter((p) => p.kind === 'tall').length;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, FY);
+  const doorX = (rng() - 0.5) * (w * 0.3);
+  storey(K[2], K[3], w, d, FH, FY, { plaster: look.tint, door: doorX, shutter: look.shutter, flowers: true }, rng);
+  door(K[2], K[3], doorX, FY, d / 2 + 0.07);
+  let ww = w, dd = d;
+  for (let n = 1; n < storeys; n++) {
+    const y = storeyTop(n);
+    ww += 0.5; dd += 0.5; // each storey jetties out a little
+    for (let i = 0; i < Math.round(ww / 0.7); i++) K[2].box(MATS.timber, 0.14, 0.18, dd + 0.1, -ww / 2 + 0.35 + i * 0.7, y + 0.09, 0, { color: TIMBER, ts: 1 });
+    storey(K[2], K[3], ww, dd, FH * 0.95, y + 0.18, { plaster: look.tint, shutter: look.shutter, crossBraces: n === 1 }, rng);
+  }
+  const top = storeyTop(storeys);
+  const rise = gableRoof(K[4], look.roof, ww, dd, top);
+  gables(K[2], K[3], ww, dd, top, rise, look.tint);
+  const smoke = chimney(K[4], (rng() < 0.5 ? -1 : 1) * (ww / 2 - 1.0), 0.4, top - 0.6, top + rise * 0.75 + 0.9);
+  for (const p of parts) if (p.kind !== 'tall') annex(K, p, look, rng);
+  if (look.porch) {
+    for (const s of [-1, 1]) K[2].box(MATS.timber, 0.16, 2.2, 0.16, doorX + s * 0.9, FY + 1.1, d / 2 + 1.3, { color: TIMBER, ts: 1 });
+    const P = placed(K[4], doorX, d / 2 + 0.9, Math.PI / 2);
+    gableRoof(P, look.roof, 1.3, 2.0, FY + 2.2, { over: 0.1, eave: 0.2 });
+  }
+  if (look.shed && !parts.some((p) => p.kind === 'long')) {
+    const sx = (doorX > 0 ? -1 : 1) * (w / 2 + 0.9);
+    K[5].box(MATS.planks, 1.6, 1.6, d * 0.6, sx, 0.8, -d * 0.1, { color: 0x9a7a5a, ts: 1 });
+    K[5].box(MATS.planks, 1.9, 0.08, d * 0.6 + 0.3, sx, 1.7, -d * 0.1, { rz: -Math.sign(sx) * 0.3, color: 0x8a6a4a, ts: 1 });
+  } else woodpile(K[5], -w / 2 - 0.45, -0.6, 1.6, rng, Math.PI / 2);
+  if (rng() < 0.6) barrel(K[5], w / 2 + 0.55, 0, d / 2 - 0.5);
+  props(K[6], w, d, rng);
+  return { K, smoke: [smoke], lights: [[doorX + 0.75, FY + 2.1, d / 2 + 0.3]] };
+}
+
+// Extension under construction: an annex rising in stages, or scaffolding up to the roof for an extra storey.
+function extension(b, rng, sim) {
+  const K = kits();
+  const h = sim && sim.byId(b.of);
+  const look = familyLook(h || b);
+  if (b.part.kind === 'tall') {
+    const top = storeyTop(1 + (h ? h.parts.filter((p) => p.kind === 'tall').length : 0));
+    for (const [x, z] of [[-b.w / 2 - 0.8, b.d / 2 + 0.8], [b.w / 2 + 0.8, b.d / 2 + 0.8], [b.w / 2 + 0.8, -b.d / 2 - 0.8], [-b.w / 2 - 0.8, -b.d / 2 - 0.8]]) {
+      K[0].cyl(MATS.timber, 0.07, 0.08, top + 3, 5, x, (top + 3) / 2, z, { color: 0xc8b090 });
+    }
+    for (let i = 1; i <= 4; i++) for (const s of [1, -1]) K[i].box(MATS.planks, b.w + 1.8, 0.06, 0.5, 0, top - 1.6 + i * 0.9, s * (b.d / 2 + 0.8), { color: 0xe0c8a0, ts: 1 });
+  } else {
+    stakes(K[0], b.w, b.d);
+    annex(K, { ...b.part, lx: 0, lz: 0 }, look, rng);
+  }
+  props(K[6], b.w, b.d, rng);
+  return { K };
+}
+
+// The playfield's swing and seesaw move by sim time, so a child riding them (render/villagers.js) keeps in step.
+export const SWING_ROPE = 1.85, SEESAW_ARM = 1.2; // rope length below the bar; pivot to the seat end a child uses
+export const swingAngle = (t) => 0.5 * Math.sin(t * 2.2);
+export const seesawTilt = (t) => 0.18 * Math.sin(t * 1.7);
+
+// Playfield: swing, seesaw and sandbox at the spots children use (sim/villagers.js playTask).
+function playfield(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    if (Math.abs(a - Math.PI / 2) < 0.3) continue; // gap toward the village
+    K[2].cyl(MATS.timber, 0.05, 0.06, 0.7, 5, Math.cos(a) * w / 2, 0.35, Math.sin(a) * d / 2, { color: 0xb09070 });
+  }
+  // swing at (-2.6, -1)
+  for (const s of [-1, 1]) for (const t of [-1, 1]) K[2].box(MATS.timber, 0.12, 2.5, 0.12, -2.6 + s * 0.9, 1.2, -1 + t * 0.35, { rx: t * 0.25, color: 0x8a6a4a, ts: 1 });
+  K[3].box(MATS.timber, 2.0, 0.14, 0.14, -2.6, 2.4, -1, { color: 0x8a6a4a, ts: 1 });
+  // ropes and seat hang from the bar (separate, animated)
+  const SW = new Kit();
+  for (const s of [-1, 1]) SW.box(MATS.plain, 0.02, SWING_ROPE, 0.02, s * 0.25, -SWING_ROPE / 2, 0, { color: 0xd8c8a0 });
+  SW.box(MATS.planks, 0.6, 0.05, 0.25, 0, -SWING_ROPE, 0, { color: 0xa07850, ts: 1 });
+  const swing = new THREE.Group();
+  swing.add(SW.build());
+  swing.position.set(-2.6, 2.4, -1);
+  // seesaw at (1.6, -1.6): the plank tilts on its block (separate, animated)
+  K[3].box(MATS.timber, 0.3, 0.4, 0.3, 1.6, 0.2, -1.6, { color: 0x6a4a30, ts: 1 });
+  const SS = new Kit();
+  SS.box(MATS.planks, 3.2, 0.08, 0.3, 0, 0, 0, { color: 0xc0a080, ts: 1 });
+  for (const s of [-1, 1]) SS.box(MATS.timber, 0.06, 0.3, 0.06, s * (SEESAW_ARM - 0.25), 0.15, 0, { color: 0x6a4a30, ts: 1 }); // handles
+  const seesaw = new THREE.Group();
+  seesaw.add(SS.build());
+  seesaw.position.set(1.6, 0.45, -1.6);
+  seesaw.rotation.z = 0.15;
+  // sandbox at (2, 1.8)
+  for (const [x, z, sx, sz] of [[2, 1.0, 1.8, 0.1], [2, 2.6, 1.8, 0.1], [1.1, 1.8, 0.1, 1.7], [2.9, 1.8, 0.1, 1.7]]) K[4].box(MATS.planks, sx, 0.25, sz, x, 0.12, z, { color: 0xb09070, ts: 1 });
+  K[5].box(MATS.plain, 1.7, 0.12, 1.5, 2, 0.08, 1.8, { color: 0xe8d8a8 });
+  props(K[6], w, d, rng);
+  return { K, swing, seesaw };
+}
+
+// Graveyard: a low fence and one headstone per grave (sim/family.js die places them).
+function graveyard(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  const post = (x, z) => K[5].cyl(MATS.timber, 0.06, 0.07, 1.0, 5, x, 0.5, z, { color: 0x8a7060 });
+  for (let i = 0; i <= 8; i++) { const x = -w / 2 + (i / 8) * w; post(x, -d / 2); if (Math.abs(x) > 0.8) post(x, d / 2); }
+  for (let i = 1; i < 6; i++) for (const s of [-1, 1]) post(s * w / 2, -d / 2 + (i / 6) * d);
+  for (const s of [-1, 1]) K[5].box(MATS.timber, w, 0.06, 0.06, 0, 0.75, s * d / 2, { color: 0x8a7060 });
+  for (const s of [-1, 1]) K[5].box(MATS.timber, 0.06, 0.06, d, s * w / 2, 0.75, 0, { color: 0x8a7060 });
+  for (const g of b.graves || []) {
+    const lean = (rng() - 0.5) * 0.12;
+    K[5].box(MATS.stone, 0.5, 0.6, 0.12, g.lx, 0.3, g.lz, { color: 0xb8b0a4, rz: lean, ts: 1 });
+    K[5].cyl(MATS.stone, 0.25, 0.25, 0.12, 10, g.lx, 0.6, g.lz, { rx: Math.PI / 2, color: 0xb8b0a4, ts: 1 });
+    K[5].box(MATS.plain, 0.4, 0.04, 1.0, g.lx, 0.02, g.lz + 0.65, { color: 0x6a5a40 }); // the grave mound
+  }
+  return { K };
 }
 
 function tent() {
@@ -867,7 +1018,7 @@ function brewery(b, rng) {
   return { K, smoke: [sm], lights: [[-w * 0.2 + 0.95, y0 + 2.2, d / 2 + 0.3]] };
 }
 
-const MODELS = { house, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery };
+const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery };
 
 export function buildModel(b, sim) {
   const rng = mulberry32(Math.floor(b.variant * 1e9) + b.id);

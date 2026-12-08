@@ -1,5 +1,5 @@
 // Villager behaviour: job task planners + a small action executor (go / work / do / boat / field / sleep).
-import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, PEN_KEEP } from './defs.js';
+import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, PEN_KEEP, AGE, stageOf } from './defs.js';
 import { WATER_DEEP } from '../world/terrain.js';
 
 const go = (x, z) => ({ k: 'go', x, z });
@@ -7,6 +7,8 @@ const walk = (x, z) => ({ k: 'walk', x, z }); // straight line, no pathfinding (
 const work = (t, anim, tool = null, face = null, tick = null) => ({ k: 'work', t, anim, tool, face, tick });
 const doit = (fn) => ({ k: 'do', fn });
 const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
+// parts of the day (dayFrac) for gatherings: funeral in the morning, wedding feast and festival in the afternoon
+const FUNERAL = [0.3, 0.6], WEDDING = [0.42, 0.75], FESTIVAL_FROM = 0.45;
 export const CREW_MAX = 10; // builders working one building at once
 
 export function updateVillager(sim, v, dt) {
@@ -103,6 +105,27 @@ function run(sim, v, a, dt) {
       return null;
     }
     case 'do': return a.fn() === false ? 'fail' : 'done';
+    case 'hide': { // a baby indoors
+      v.visible = false;
+      v.anim = 'idle';
+      a.t -= dt;
+      return a.t <= 0 ? 'done' : null;
+    }
+    case 'chase': { // tag: run straight at a playmate, stopping at walls and water
+      const o = sim.villagers.find((x) => x.id === a.id);
+      a.t -= dt;
+      if (!o || a.t <= 0) return 'done';
+      const dx = o.x - v.x, dz = o.z - v.z, L = Math.hypot(dx, dz);
+      if (L < 0.7 || L > 14) return 'done';
+      const step = Math.min(L, v.speed * 1.25 * dt);
+      const nx = v.x + (dx / L) * step, nz = v.z + (dz / L) * step;
+      const k = sim.terrain.cellOf(nx, nz);
+      if (k < 0 || sim.occ[k] || sim.terrain.water[k]) return 'done';
+      v.x = nx; v.z = nz;
+      turnTo(v, Math.atan2(dx, dz), dt);
+      v.anim = 'run';
+      return null;
+    }
     case 'sleep': {
       v.visible = false;
       v.anim = 'idle';
@@ -137,11 +160,30 @@ function planTask(sim, v) {
     const c = sim.center;
     return task([go(c.x + (sim.rng() - 0.5) * 6, c.z + (sim.rng() - 0.5) * 6), work(2, 'wave')]);
   }
+  const stage = stageOf(v.age);
+  if (stage === 'baby') return babyTask(sim, v);
+  v.visible = true;
+  if (v.hike) {
+    if (sim.hike && sim.hike.id === v.hike) return hikeTask(sim, v, sim.hike);
+    v.hike = 0;
+  }
   const night = sim.isNight();
   if (night) return homeTask(sim, v);
-  if (sim.festival > 0 && sim.dayFrac() > 0.45) return festivalTask(sim, v);
+  const fd = sim.dayFrac(), day = sim.dayIndex();
+  const fu = sim.funeral;
+  if (fu && fu.day === day && fd > FUNERAL[0] && fd < FUNERAL[1] && fu.guests.delete(v.id)) return funeralTask(sim, v, fu);
+  const wed = sim.wedding;
+  if (wed && wed.day === day && fd > WEDDING[0] && fd < WEDDING[1]) return weddingTask(sim, v, wed);
+  if (sim.festival > 0 && fd > FESTIVAL_FROM) return festivalTask(sim, v);
+  if (stage === 'child') return playTask(sim, v);
+  if (stage === 'teen') return teenTask(sim, v);
   const errand = sim.byId(v.home) && errandTask(sim, v);
   if (errand) return errand;
+  if (stage === 'elder') return idleTask(sim, v);
+  // a couple works on its own house whenever there is work to do there, unless the village goes hungry
+  const own = v.spouse && !sim.hunger && sim.buildings.find((b) => b.stage < 5 && b.owners && b.owners.includes(v.id));
+  const ownTask = own && builderTask(sim, v, [own]);
+  if (ownTask) return ownTask;
   const f = JOBS[v.job] || idleTask;
   return f(sim, v) || (sim.res.food < sim.villagers.length * 6 && v.job !== 'hunter' && hunterTask(sim, v)) || idleTask(sim, v);
 }
@@ -348,6 +390,84 @@ function festivalTask(sim, v) {
   const a = sim.rng() * Math.PI * 2, r = 3 + sim.rng() * 4;
   const x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r;
   return task([go(x, z), work(6 + sim.rng() * 4, 'dance', null, [c.x, c.z])]);
+}
+
+function weddingTask(sim, v, w) {
+  const c = sim.complete('market') || sim.campfire;
+  if (v.id === w.a || v.id === w.b) {
+    const s = v.id === w.a ? 1 : -1; // the couple dances face to face at the centre
+    return task([go(c.x + s * 1.3, c.z), work(6 + sim.rng() * 3, 'dance', null, [c.x - s * 1.3, c.z])]);
+  }
+  const a = sim.rng() * Math.PI * 2, r = 3.5 + sim.rng() * 4;
+  return task([go(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r), work(6 + sim.rng() * 4, 'dance', null, [c.x, c.z])]);
+}
+
+function funeralTask(sim, v, fu) {
+  const [gx, gz] = fu.at;
+  const a = sim.rng() * Math.PI * 2, r = 1.6 + sim.rng() * 2;
+  return task([go(gx + Math.cos(a) * r, gz + Math.sin(a) * r), work(12 + sim.rng() * 6, 'idle', null, [gx, gz])]);
+}
+
+function babyTask(sim, v) {
+  const h = sim.byId(v.home);
+  if (h) [v.x, v.z] = homeDoor(sim, h);
+  return task([{ k: 'hide', t: 8 }]);
+}
+
+// Children play tag near the centre (further as they grow) or on the playfield; v.playT marks who is playing.
+function playTask(sim, v) {
+  const pf = sim.complete('playfield');
+  if (pf && sim.rng() < 0.5) {
+    // swing seat, seesaw end, sandbox: where to be, the pose, and where to face (models.js playfield)
+    const spots = [[-2.6, -1, 'swing', -2.6, 0], [0.4, -1.6, 'seesaw', 1.6, -1.6], [2, 1.8, 'kneel', 2, 2.8]];
+    const [lx, lz, anim, fx, fz] = spots[Math.floor(sim.rng() * spots.length)];
+    const [x, z] = sim.toWorld(pf, lx, lz);
+    const t = 8 + sim.rng() * 6;
+    v.playT = sim.t + t + 20;
+    return task([go(x, z), work(t, anim, null, sim.toWorld(pf, fx, fz))]);
+  }
+  const c = sim.center;
+  const R = Math.min(5 + 9 * (v.age - AGE.CHILD), 30);
+  const mates = sim.villagers.filter((o) => o !== v && o.playT > sim.t && o.age < AGE.ADULT && Math.hypot(o.x - c.x, o.z - c.z) < R + 4);
+  const mate = mates.length ? mates[Math.floor(sim.rng() * mates.length)] : null;
+  const a = sim.rng() * Math.PI * 2, r = sim.rng() * R;
+  const [bx, bz] = mate ? [mate.x, mate.z] : [c.x + Math.cos(a) * r, c.z + Math.sin(a) * r];
+  const actions = [go(bx + (sim.rng() - 0.5) * 3, bz + (sim.rng() - 0.5) * 3)];
+  for (let i = 0; i < 3; i++) {
+    if (mate && sim.rng() < 0.6) actions.push({ k: 'chase', id: mate.id, t: 2 + sim.rng() * 2 });
+    else actions.push(work(1 + sim.rng() * 1.5, sim.rng() < 0.5 ? 'wave' : 'dance'));
+  }
+  v.playT = sim.t + 30;
+  return task(actions);
+}
+
+// Teens roam much further than children, and sometimes still play with them.
+function teenTask(sim, v) {
+  if (sim.rng() < 0.3) return playTask(sim, v);
+  const c = sim.center, T = sim.terrain;
+  const R = 25 + 20 * (v.age - AGE.TEEN);
+  for (let i = 0; i < 4; i++) {
+    const a = sim.rng() * Math.PI * 2, r = 8 + sim.rng() * R;
+    const x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r;
+    const k = T.cellOf(x, z);
+    if (k < 0 || sim.occ[k] || T.water[k]) continue;
+    return task([go(x, z), work(4 + sim.rng() * 6, sim.rng() < 0.5 ? 'talk' : 'idle')]);
+  }
+  return idleTask(sim, v);
+}
+
+// Teens camping out: walk to the spot, pitch the tent, sit by it by day and sleep in it by night, then go home.
+function hikeTask(sim, v, h) {
+  if (sim.t >= h.until) {
+    sim.leaveHike(v);
+    const home = sim.byId(v.home);
+    return home ? task([go(...homeDoor(sim, home)), work(2, 'wave')]) : null;
+  }
+  const pitch = doit(() => { h.pitched = true; });
+  const door = [h.x + Math.sin(h.rot) * 1.8, h.z + Math.cos(h.rot) * 1.8];
+  if (sim.isNight()) return task([go(...door), pitch, { k: 'sleep' }]);
+  const a = sim.rng() * Math.PI * 2, r = 2 + sim.rng() * 2;
+  return task([go(h.x + Math.cos(a) * r, h.z + Math.sin(a) * r), pitch, work(6 + sim.rng() * 6, sim.rng() < 0.5 ? 'talk' : 'fish', null, [h.x, h.z])]);
 }
 
 function idleTask(sim, v) {
@@ -622,10 +742,11 @@ function shepherdTask(sim, v) {
   ]);
 }
 
-function builderTask(sim, v) {
+// only: restrict to these projects (a couple on its own house); they deliver and build but leave gathering to others.
+function builderTask(sim, v, only = null) {
   // oldest project first, but houses jump the queue while beds run short
   const first = sim.housingShort() ? 'house' : null;
-  const projects = sim.buildings.filter((b) => b.stage < 5).sort((a, b) => (b.type === first) - (a.type === first) || a.id - b.id);
+  const projects = (only || sim.buildings.filter((b) => b.stage < 5)).sort((a, b) => (b.type === first) - (a.type === first) || a.id - b.id);
   // deliveries to every project come first, so a new project gets its materials while older sites fill their crews
   const gather = new Map(); // project -> raw material it lacks that a builder can fetch himself
   for (const b of projects) {
@@ -661,7 +782,7 @@ function builderTask(sim, v) {
   const crewOrder = projects.map((b, i) => [b, i + (b.crew.size ? projects.length : 0) - (b.type === first ? 2 * projects.length : 0)]).sort((a, c) => a[1] - c[1]);
   for (const [b] of crewOrder) {
     // a site short of raw material sends its builder to fetch it
-    const res = gather.get(b);
+    const res = !only && gather.get(b);
     const g = res === 'logs' ? woodcutterTask(sim, v, true)
       : res === 'stone' ? quarryTask(sim, v, true)
       : res === 'planks' ? sawyerTask(sim, v, true) || woodcutterTask(sim, v, true) : null;
@@ -748,7 +869,7 @@ function workPoint(sim, b) {
 }
 
 const JOBS = {
-  builder: builderTask,
+  builder: (s, v) => builderTask(s, v),
   woodcutter: (s, v) => woodcutterTask(s, v),
   quarrier: (s, v) => quarryTask(s, v),
   sawyer: (s, v) => sawyerTask(s, v),
