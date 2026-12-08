@@ -264,6 +264,12 @@ export class Sim {
     return c;
   }
 
+  // Arrivals stop when every bed is taken, so houses go first until there is room to spare.
+  // Not before planks can be sawn: the sawpit needs a plank of its own to finish.
+  housingShort() {
+    return this.homeCapacity() - this.villagers.length < 2 && !!(this.complete('sawpit') || this.complete('sawmill'));
+  }
+
   rehouse() {
     const homes = this.buildings.filter((b) => b.stage === 5 && DEFS[b.type].cap && b.type !== 'tent');
     const tent = this.buildings.find((b) => b.type === 'tent');
@@ -554,12 +560,14 @@ export class Sim {
     const P = this.villagers.length;
     const active = this.buildings.filter((b) => b.stage < 5);
     const maxProjects = 1 + Math.floor(P / 7);
-    if (active.length < maxProjects) {
+    const housesBuilding = active.filter((b) => b.type === 'house').length;
+    // with every slot taken a house still starts while beds run short: arrivals wait on beds, not on trades
+    const houseOnly = active.length >= maxProjects && this.housingShort() && !housesBuilding;
+    if (active.length < maxProjects || houseOnly) {
       const cap = this.homeCapacity();
-      const housesBuilding = active.filter((b) => b.type === 'house').length;
       const cands = [];
       if (cap - P < 2 + (P > 10 ? 2 : 0) && housesBuilding < 1 + (P >= 14 ? 1 : 0) && P < MAX_POP) cands.push({ type: 'house', prio: cap <= P ? 9.5 : 8 });
-      for (const m of MILESTONES) {
+      for (const m of houseOnly ? [] : MILESTONES) {
         if (m.minPop > P) continue;
         if (this.buildings.filter((b) => b.type === m.type).length >= m.max) continue;
         if (m.needs && !this.complete(m.needs)) continue;
@@ -632,7 +640,8 @@ export class Sim {
     add('builder', projects ? clamp(projects * 10, 1, P < 6 ? P : Math.round(P * 0.45)) : 0);
     add('woodcutter', 1 + (P >= 7) + (P >= 16) + (P >= 30) + (season === 3 && P >= 10));
     add('sawyer', sawmill && P >= 4 ? 1 + (P >= 15) + (P >= 30) : 0);
-    // one per trade building, ahead of the food quota so a large crew cannot crowd them out
+    // the smith and one per trade building go ahead of the food quota, so a large crew cannot crowd them out
+    add('smith', this.complete('smithy') ? 1 : 0);
     add('tanner', this.complete('tannery') ? 1 : 0);
     add('weaver', this.complete('weaver') ? 1 : 0);
     add('brewer', this.complete('brewery') ? 1 : 0);
@@ -653,7 +662,6 @@ export class Sim {
       foodWant -= n;
     }
     add('quarrier', P >= 3 ? 1 + (P >= 12) + (P >= 26) : 0);
-    add('smith', this.complete('smithy') ? 1 : 0);
     // priority-truncated quotas, then stable assignment (keep current job if still wanted)
     let left = P;
     for (const w of want) { w[1] = Math.min(w[1], left); left -= w[1]; }
@@ -736,8 +744,6 @@ export class Sim {
       this.res.iron += 3; this.res.tools += 2;
       this.addLog('A travelling merchant trades iron and tools for furs.', true);
     }
-    // one lamb per pen each season keeps the flock up while the butcher takes sheep
-    for (const pen of this.completeAll('pen')) if ((pen.sheep || 0) < PEN_CAP) spawnSheep(this, pen, 1);
     if (s === 3) for (const f of this.fields) if (f.state !== 'grass' && f.state !== 'plowed') { f.state = 'grass'; f.growth = 0; f.progress = 0; f.row = 0; }
   }
 

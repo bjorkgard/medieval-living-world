@@ -39,7 +39,7 @@ npm run smoke    # optional: drives headless Chrome over CDP at 5x for 15 min (n
 
 - **Butcher's shop** (from 8 villagers): hunters bring deer carcasses here (meat + a hide); the butcher also
   takes a sheep from a pen that holds more than six. Meat is cut at the chopping block into food for the counter.
-  Pens gain a lamb each season so the flock keeps up.
+  Lambs born in spring refill the flock (up to eight per pen).
 - **Bakery** (from 12, needs the farm): once it stands, half of every harvest is kept as grain. The baker carries
   grain from the barn (via the windmill for a better yield) to the oven and sells bread at the counter.
 - **Shops**: there is no money. In the afternoon villagers sometimes walk to a counter, buy, and carry a basket
