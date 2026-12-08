@@ -15,6 +15,7 @@ import { Effects } from './render/effects.js';
 import { BuildingsView } from './render/buildings.js';
 import { VillagersView } from './render/villagers.js';
 import { FieldsView } from './render/fields.js';
+import { EventsView } from './render/events.js';
 import { UI } from './ui/ui.js';
 
 const seed = (Math.random() * 2 ** 31) >>> 0;
@@ -42,6 +43,7 @@ const effects = new Effects(scene, tex, sim, renderer);
 const buildings = new BuildingsView(scene, sim, effects, vegetation);
 const villagers = new VillagersView(scene, sim);
 const fields = new FieldsView(scene, sim);
+const events = new EventsView(scene, sim);
 
 // camera: on the land side of the camp, looking over it toward the water
 const site = sim.site;
@@ -98,6 +100,41 @@ function seasonCurves(s) {
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
 if (import.meta.env.DEV) window.__view = { camera, controls, sim, renderer, scene, setSpeed: (s) => setSpeed(s) }; // dev-only hook for visual checks
 
+// Camera director: flies to a village event (or the wedding feast) at a closer zoom and follows it. Grabbing the
+// controls hands the camera back until the next event; the camera stays where it is when the event ends.
+let userKey = null;
+for (const type of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(type, () => { userKey = sim.focus()?.key ?? null; }, { passive: true });
+const _goal = new THREE.Vector3();
+const shot = { key: null, a: 0, next: 0 }; // the side the director films from, re-checked every few seconds
+// Buildings and standing trees between the focus and a camera at azimuth a (as the smoke script frames its shots).
+function blocked(f, a, d, p) {
+  let hits = 0;
+  for (let s = 0.15; s <= 1; s += 0.1) {
+    const x = f.x + Math.sin(a) * Math.cos(p) * d * s, z = f.z + Math.cos(a) * Math.cos(p) * d * s, k = sim.terrain.cellOf(x, z);
+    hits += (k < 0 || sim.occ[k] ? 3 : 0) + sim.treesNear(x, z, 3).filter((tr) => tr.state === 'standing').length;
+  }
+  return hits;
+}
+function direct(dt) {
+  const f = sim.focus();
+  if (!f || f.key === userKey) return;
+  const k = 1 - Math.exp(-dt * 1.2), t = controls.target;
+  t.lerp(_goal.set(f.x, Math.max(0, sim.groundY(f.x, f.z)) + 1, f.z), k);
+  const d = f.dist || 26, p = f.pitch ?? 0.5;
+  if (f.key !== shot.key || time > shot.next) {
+    // the clearest side, near where the camera is now (or facing the way the event wants looked at: the comet's sky)
+    const want = f.look !== undefined ? f.look + Math.PI : Math.atan2(camera.position.x - t.x, camera.position.z - t.z);
+    const span = f.look !== undefined ? Math.PI / 3 : Math.PI;
+    let best = Infinity;
+    for (let i = -8; i <= 8; i++) {
+      const a = want + (i / 8) * span, score = blocked(f, a, d, p) + Math.abs(i) * 0.3;
+      if (score < best) { best = score; shot.a = a; }
+    }
+    shot.key = f.key; shot.next = time + 3;
+  }
+  camera.position.lerp(_goal.set(t.x + Math.sin(shot.a) * Math.cos(p) * d, t.y + Math.sin(p) * d, t.z + Math.cos(shot.a) * Math.cos(p) * d), k);
+}
+
 let last = performance.now();
 let time = 0;
 let uiT = 0;
@@ -130,6 +167,7 @@ function frame(now) {
   const wet = sim.weather.kind === 'rain' ? sim.weather.precip : 0;
   G.uWet.value += (wet - G.uWet.value) * Math.min(1, dt * 0.3);
 
+  direct(dt);
   controls.update();
   // keep the camera above ground and the target on the map
   const t = controls.target;
@@ -140,7 +178,7 @@ function frame(now) {
   if (camera.position.y < minY) camera.position.y = minY;
   camTarget.copy(t);
 
-  sky.update(dayFrac, seasonPos, sim.weather, t, time);
+  sky.update(dayFrac, seasonPos, sim.weather, t, time, sim.event?.kind === 'comet' ? sim.event : null);
   G.uNight.value = sky.night;
   water.update(time, sky, sim.weather);
   water.uniforms.uIce.value = smoothstep(0.4, 1, sim.snow) * 0.35;
@@ -151,6 +189,7 @@ function frame(now) {
   vegetation.update(dt, t);
   villagers.update(dt, camera);
   fields.update();
+  events.update(time);
   effects.update(dt, dt * speed, time, {
     night: sky.night, weather: sim.weather, wind: windState, camTarget, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
   });

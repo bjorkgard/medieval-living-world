@@ -3,6 +3,8 @@
 // Usage: node scripts/smoke.mjs [--minutes 5] [--shots dir] [--chrome path] [--gpu] [--advance simSeconds] [--focus type,type]
 // --advance runs the sim ahead in the page before the timed run; --focus frames each listed building (complete) at the end.
 // --focus also takes rider, tether and plow: the sim runs on (up to 2000 s) until one shows by day, then pauses and frames it.
+// --focus event:<kind>[@phase][+s] starts that village event (running on until it may), waits for the phase and s more
+// sim seconds, pauses and lets the camera director fly there; wedding does the same for a wedding feast.
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -93,6 +95,47 @@ async function main() {
     await evalJS(`(() => { const s = window.__view.sim; while (s.isNight() || s.dayFrac() < 0.35) s.update(0.1); })()`); // daylight
     const PICK = { rider: `s.villagers.find((v) => v.mount?.out === 'ride' && v.anim === 'ride')`, tether: `s.livestock.find((a) => a.out === 'tether')`, plow: `s.villagers.find((v) => v.anim === 'plow' && v.mount)?.mount` };
     for (const type of FOCUS) {
+      if (type.startsWith('event:') || type === 'wedding') {
+        const [, kind, phase, extra] = type.match(/^(?:event:)?([a-z]+)(?:@([a-z]+))?(?:\+(\d+))?$/);
+        const at = await evalJS(`(() => {
+          const { sim: s, setSpeed } = window.__view;
+          s.nextEventT = Infinity; // only the event asked for
+          for (let i = 0; i < 20000 && s.event; i++) s.update(0.1);
+          if (${kind === 'wedding'}) {
+            let ok = false;
+            for (let i = 0; i < 40000 && !ok; i++) {
+              const w = s.wedding, f = s.dayFrac();
+              ok = !!w && w.day === s.dayIndex() && f > 0.55 && f < 0.7;
+              if (!ok && f > 0.25 && f < 0.4 && !(w && w.day === s.dayIndex())) s.matchmake(1);
+              if (!ok) s.update(0.1);
+            }
+            if (!ok) return false;
+          } else {
+            let ok = false;
+            for (let i = 0; i < 30000 && !ok; i++) { ok = s.startEvent('${kind}'); if (!ok) s.update(0.1); }
+            if (!ok) return false;
+            const e = s.event;
+            for (let i = 0; i < 20000 && s.event === e && ${phase ? `e.phase !== '${phase}'` : 'false'}; i++) s.update(0.1);
+            for (let i = 0; i < ${(+extra || 0) * 10} && s.event === e; i++) s.update(0.1);
+            if (s.event !== e) return false;
+            if (e.kind === 'comet') Object.assign(s.weather, { kind: 'clear', cloud: 0.1, precip: 0, target: { cloud: 0.1, precip: 0 } }); // a clear night for the shot
+          }
+          setSpeed(0);
+          return Math.round(s.t);
+        })()`);
+        console.log('focus', type, at ? 'at t = ' + at + ' ' + (await evalJS('JSON.stringify(window.__world.event)')) : 'NOT SEEN');
+        // the camera director flies there in real time (slow under SwiftShader): wait until it is on the spot
+        let flown = -1;
+        for (let w = 0; at && w < 60 && flown < 0; w += 2) {
+          await sleep(2000);
+          if (await evalJS(`(() => { const { sim: s, camera: c, controls: { target: t } } = window.__view, f = s.focus();
+            return !!f && Math.hypot(t.x - f.x, t.z - f.z) < 1.5 && Math.abs(c.position.distanceTo(t) / (f.dist || 26) - 1) < 0.15; })()`)) flown = w + 2;
+        }
+        console.log('  director', flown > 0 ? 'on the spot after ' + flown + ' s' : 'NOT ARRIVED');
+        await sleep(2000);
+        if (at) await shot((kind === 'wedding' ? '' : 'event-') + kind);
+        continue;
+      }
       if (PICK[type]) {
         const at = await evalJS(`(() => {
           const { sim: s, camera, controls, setSpeed } = window.__view;

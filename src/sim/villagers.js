@@ -3,13 +3,14 @@ import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, HERDS, YIELD, AGE, stageOf } 
 import { WATER_DEEP } from '../world/terrain.js';
 import { yardSpot } from './animals.js';
 
-const go = (x, z) => ({ k: 'go', x, z });
-const walk = (x, z) => ({ k: 'walk', x, z }); // straight line, no pathfinding (piers, fields)
-const work = (t, anim, tool = null, face = null, tick = null) => ({ k: 'work', t, anim, tool, face, tick });
-const doit = (fn) => ({ k: 'do', fn });
-const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
+export const go = (x, z) => ({ k: 'go', x, z });
+export const walk = (x, z) => ({ k: 'walk', x, z }); // straight line, no pathfinding (piers, fields)
+export const work = (t, anim, tool = null, face = null, tick = null) => ({ k: 'work', t, anim, tool, face, tick });
+export const doit = (fn) => ({ k: 'do', fn });
+export const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
 // parts of the day (dayFrac) for gatherings: funeral in the morning, wedding feast and festival in the afternoon
-const FUNERAL = [0.3, 0.6], WEDDING = [0.42, 0.75], FESTIVAL_FROM = 0.45;
+const FUNERAL = [0.3, 0.6], FESTIVAL_FROM = 0.45;
+export const WEDDING = [0.42, 0.75];
 export const CREW_MAX = 10; // builders working one building at once
 // Riding: a worker whose first walk is longer than RIDE_DIST takes a free horse if fetching it saves time;
 // mounted he moves RIDE_SPEED times faster. Leisure rides: afternoons, LEISURE_P per adult per day.
@@ -26,7 +27,7 @@ export function updateVillager(sim, v, dt) {
   }
   const a = v.task.actions[v.task.i];
   if (!a) { v.task = null; return; }
-  const r = run(sim, v, a, dt);
+  const r = runAction(sim, v, a, dt);
   if (r === 'done') v.task.i++;
   else if (r === 'fail') { abortTask(sim, v); v.wait = 1.5 + sim.rng(); }
 }
@@ -118,7 +119,7 @@ function turnTo(v, target, dt) {
 }
 function face(v, x, z) { v.heading = Math.atan2(x - v.x, z - v.z); }
 
-function run(sim, v, a, dt) {
+export function runAction(sim, v, a, dt) {
   switch (a.k) {
     case 'go': {
       if (!a.started) {
@@ -128,8 +129,8 @@ function run(sim, v, a, dt) {
         v.pi = 1;
         if (!v.path) return 'fail';
       }
-      v.anim = v.mount?.out === 'ride' ? 'ride' : 'walk';
-      return moveAlong(sim, v, dt) ? 'done' : null;
+      v.anim = v.mount?.out === 'ride' ? 'ride' : a.anim || 'walk';
+      return moveAlong(sim, v, dt, a.speed || 1) ? 'done' : null;
     }
     case 'walk': {
       if (!a.started) { a.started = true; v.path = [[v.x, v.z], [a.x, a.z]]; v.pi = 1; }
@@ -207,6 +208,11 @@ function planTask(sim, v) {
   if (v.hike) {
     if (sim.hike && sim.hike.id === v.hike) return hikeTask(sim, v, sim.hike);
     v.hike = 0;
+  }
+  if (v.ev) { // pulled into a village event (events.js), night or day
+    const t = sim.eventTask(v);
+    if (t) return t;
+    v.ev = 0;
   }
   const night = sim.isNight();
   if (night) return homeTask(sim, v);

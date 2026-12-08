@@ -1,0 +1,427 @@
+// Rare village events: a comet, a giant turnip, pilgrims, a minstrel, a bee swarm. At most one plays at a time;
+// it pulls villagers off their work into event tasks, and sim.focus() tells the camera where to look.
+// Methods mixed into Sim (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
+import { mulberry32, pick } from '../core/rng.js';
+import { DAY, SEASON, stageOf } from './defs.js';
+import { abortTask, runAction, go, walk, work, doit, task, WEDDING } from './villagers.js';
+
+// ---------- rarity: all in one place ----------
+export const EVENT_GAP = SEASON; // mean time from one event's end to the next
+export const EVENT_MIN_GAP = DAY * 4; // never closer than this
+const EVENT_MIN_POP = 15; // no random events in a smaller (and still fragile) village, nor while it goes hungry
+const EVENT_RETRY = DAY * 0.1; // nothing can start now (wrong season or hour): look again this much later
+const EDGE_R = 40; // visitors appear on the road this far from the centre (the map edge is a day's walk away)
+
+const centre = (sim) => sim.complete('market') || sim.campfire;
+const stage = (v) => stageOf(v.age);
+const free = (sim, v) => v.visible && !v.hike && stage(v) !== 'baby';
+const daytime = (sim, a = 0.26, b = 0.45) => { const f = sim.dayFrac(); return f > a && f < b; };
+const near = (list, x, z) => list.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
+
+// A spot r0..r1 from (x, z) on open ground (no building, no water), or (x, z) itself.
+function spot(sim, x, z, r0, r1) {
+  const T = sim.terrain;
+  for (let i = 0; i < 8; i++) {
+    const a = sim.erng() * Math.PI * 2, r = r0 + sim.erng() * (r1 - r0);
+    const px = x + Math.sin(a) * r, pz = z + Math.cos(a) * r, k = T.cellOf(px, pz);
+    if (k >= 0 && !sim.occ[k] && !T.water[k]) return [px, pz];
+  }
+  return [x, z];
+}
+
+// Where visitors come into view: on the road in from the map edge, EDGE_R from the centre.
+function edgePoint(sim, c) {
+  const e = sim.entry, p = sim.findPath(e.x, e.z, c.x, c.z);
+  if (!p) return null;
+  for (let i = p.length - 1; i >= 0; i--) if (Math.hypot(p[i][0] - c.x, p[i][1] - c.z) > EDGE_R) return p[i];
+  return p[0];
+}
+
+// Straight-line steps toward (x, z), stopping at walls and water like tag. false when there or blocked.
+// shortcut: no pathfinding, so a follower can stall behind a building; fine for a few metres behind a leader
+function stepToward(sim, v, x, z, speed, dt) {
+  const dx = x - v.x, dz = z - v.z, L = Math.hypot(dx, dz);
+  if (L < 0.2) return false;
+  const s = Math.min(L, speed * dt), nx = v.x + (dx / L) * s, nz = v.z + (dz / L) * s;
+  const k = sim.terrain.cellOf(nx, nz);
+  if (k < 0 || sim.occ[k] || sim.terrain.water[k]) return false;
+  v.x = nx; v.z = nz; v.heading = Math.atan2(dx, dz);
+  return true;
+}
+
+// A walker who is not a villager (monk, minstrel): drawn like one, never in population, jobs or food.
+function visitor(sim, kind, x, z, extra) {
+  const p = {
+    id: sim.nextId++, kind, x, z, heading: 0, anim: 'idle', animT: 0, look: sim.erng(), speed: 2.2, age: 8, female: false,
+    visible: true, task: null, wait: 0, load: null, tool: null, inBoat: 0, cell: -1, at: null, ...extra,
+  };
+  sim.visitors.push(p);
+  return p;
+}
+
+// Visitors walk through the event's phases: each gets its phase task, and says so (p.at) when it is done.
+function allAt(sim, e) { return sim.visitors.every((p) => p.at === e.phase); }
+function arrive(p, e) { return doit(() => { p.at = e.phase; }); }
+
+// Each kind: ok (may it start now), start (false = not here), tick (true = over), task (what a pulled-in villager
+// does now; null = back to normal life), visit (a visitor's task for the phase), limit (hard end), view (camera).
+const KINDS = {
+  // Night only: the streak crosses the sky until dawn; villagers still outdoors gather in the centre and stare up.
+  comet: {
+    limit: DAY * 0.5,
+    view: { dist: 30, pitch: 0.15 },
+    ok: (sim) => { const f = sim.dayFrac(); return f > 0.79 && f < 0.86; },
+    start(sim, e) {
+      const c = centre(sim);
+      Object.assign(e, { x: c.x, z: c.z, sky: sim.erng() * Math.PI * 2, len: (1.22 - sim.dayFrac()) * DAY, phase: 'sky' });
+      e.look = e.sky;
+      for (const v of sim.villagers) if (free(sim, v)) sim.pullIn(v, e, true);
+    },
+    tick: (sim, e) => e.t >= e.len,
+    task(sim, v, e) {
+      if (e.done.has(v.id) || e.t > e.len * 0.55) return null;
+      const [x, z] = spot(sim, e.x, e.z, 2, 7);
+      const far = [x + Math.sin(e.sky) * 50, z + Math.cos(e.sky) * 50];
+      return task([go(x, z), work(e.len * 0.45, 'lookup', null, far), doit(() => { e.done.add(v.id); })]);
+    },
+    log: ['A comet blazes across the night sky! The villagers gather to stare.', 'The comet fades into the dawn.'],
+  },
+
+  // Summer or autumn: overnight one field grows a huge turnip. In the morning the farmer pulls and fails, calls for
+  // help; a line forms behind him and they pull together until it pops out. Food for days.
+  turnip: {
+    limit: DAY * 1.5,
+    view: { dist: 18, pitch: 0.5 },
+    ok: (sim) => { const s = sim.seasonIndex(); return (s === 1 || s === 2) && daytime(sim, 0.12, 0.3) && sim.fields.some((f) => f.live); },
+    start(sim, e) {
+      const f = pick(sim.erng, sim.fields.filter((ff) => ff.live));
+      Object.assign(e, { field: f.id, x: f.x, z: f.z, dir: [Math.cos(f.rot), -Math.sin(f.rot)], grow: 0, crew: [], ready: new Set(), phase: 'grow' });
+    },
+    tick(sim, e) {
+      const since = e.t - e.phaseT;
+      if (e.phase === 'grow') {
+        e.grow = Math.min(1, e.t / TURNIP_GROW);
+        if (e.grow < 1 || sim.isNight()) return false; // found at daybreak, so the pulling is seen by day
+        const farmer = near(sim.villagers.filter((v) => free(sim, v) && stage(v) === 'adult'), e.x, e.z).sort((a, b) => (b.job === 'farmer') - (a.job === 'farmer'))[0];
+        if (!farmer) return true;
+        sim.setPhase(e, 'farmer');
+        e.crew.push(farmer.id);
+        sim.pullIn(farmer, e);
+      } else if (e.phase === 'farmer') {
+        if (!e.called && since < DAY * 0.4) return false;
+        sim.setPhase(e, 'line');
+        const helpers = near(sim.villagers.filter((v) => free(sim, v) && !e.crew.includes(v.id) && stage(v) !== 'baby'), e.x, e.z).slice(0, TURNIP_CREW - 1);
+        for (const v of helpers) { e.crew.push(v.id); sim.pullIn(v, e); }
+      } else if (e.phase === 'line') {
+        if (e.crew.every((id) => e.ready.has(id) || !sim.villager(id)) || since > DAY * 0.5) sim.setPhase(e, 'pull');
+      } else if (e.phase === 'pull') {
+        if (since < TURNIP_PULL) return false;
+        sim.setPhase(e, 'cheer', true);
+        sim.res.food += TURNIP_FOOD;
+      } else if (e.phase === 'cheer') return since > 6;
+      return false;
+    },
+    task(sim, v, e) {
+      const i = e.crew.indexOf(v.id);
+      if (i < 0) return null;
+      const d = 1.3 + i * 0.85, sx = e.x + e.dir[0] * d, sz = e.z + e.dir[1] * d, face = [e.x, e.z];
+      if (e.phase === 'farmer') return task([go(sx, sz), work(5, 'pull', null, face), work(2.5, 'wave'), doit(() => { e.called = true; })]);
+      if (e.phase === 'line' || e.phase === 'pull') return task([go(sx, sz), doit(() => { e.ready.add(v.id); }), work(DAY, 'pull', null, face)]);
+      if (e.phase === 'cheer') return task([work(5, 'dance')]);
+      return null;
+    },
+    log: ['A turnip as big as a cart grows in the field!', 'Heave! The giant turnip is out, and the village eats well.'],
+  },
+
+  // 3-5 monks walk in along the road to the chapel (or the centre), pray with a few villagers, bless the fields
+  // (they grow on faster) and walk out again.
+  pilgrims: {
+    limit: DAY * 2.2,
+    view: { dist: 26, pitch: 0.55 },
+    ok: (sim) => daytime(sim, 0.24, 0.32), // early, so they pray by daylight
+    start(sim, e) {
+      const c = centre(sim), edge = edgePoint(sim, c);
+      if (!edge) return false;
+      const n = 3 + Math.floor(sim.erng() * 3);
+      Object.assign(e, { edge, chapel: (sim.complete('church') || sim.complete('chapel'))?.id || 0, x: edge[0], z: edge[1], phase: 'in' });
+      for (let i = 0; i < n; i++) visitor(sim, 'monk', edge[0] + (sim.erng() - 0.5) * 2, edge[1] + (sim.erng() - 0.5) * 2, { robe: true, dress: 0x5a4632, speed: 2, wait: i * 0.9 }); // in single file
+    },
+    tick(sim, e) {
+      const lead = sim.visitors[0];
+      if (lead) { e.x = lead.x; e.z = lead.z; }
+      const [px, pz] = KINDS.pilgrims.face(sim, e);
+      if (!e.folk && lead && Math.hypot(lead.x - px, lead.z - pz) < 30) { // a few villagers, elders first, come to pray with them
+        const folk = near(sim.villagers.filter((v) => free(sim, v) && (stage(v) === 'adult' || stage(v) === 'elder')), px, pz);
+        e.folk = [...folk.filter((v) => v.elder), ...folk.filter((v) => !v.elder)].slice(0, PRAY_FOLK).map((v) => v.id);
+        for (const id of e.folk) sim.pullIn(sim.villager(id), e, true);
+      }
+      if (!allAt(sim, e)) return false;
+      if (e.phase === 'in') sim.setPhase(e, 'pray');
+      else if (e.phase === 'pray') sim.setPhase(e, sim.fields.some((f) => f.live) ? 'bless' : 'out');
+      else if (e.phase === 'bless') {
+        let grew = false;
+        for (const f of sim.fields) if (f.live && (f.state === 'sown' || f.state === 'growing')) { f.growth = Math.min(1, f.growth + BLESS_GROWTH); grew = true; }
+        if (!grew) sim.res.food += BLESS_FOOD;
+        sim.setPhase(e, 'out');
+      } else return true;
+      return false;
+    },
+    // a row of monks before the chapel door, the villagers kneeling behind them
+    row(sim, e, i, n, back) {
+      const ch = sim.byId(e.chapel);
+      const lx = (i - (n - 1) / 2) * 1.2;
+      if (ch) return sim.toWorld(ch, lx, ch.d / 2 + 2.4 + back);
+      const c = centre(sim);
+      return [c.x + lx, c.z + 3 + back];
+    },
+    face(sim, e) { const ch = sim.byId(e.chapel) || centre(sim); return [ch.x, ch.z]; },
+    visit(sim, p, e) {
+      const K = KINDS.pilgrims, i = sim.visitors.indexOf(p), n = sim.visitors.length;
+      if (e.phase === 'in') return task([go(...K.row(sim, e, i, n, 0)), arrive(p, e)]);
+      if (e.phase === 'pray') return task([work(PRAY_T, 'pray', null, K.face(sim, e)), arrive(p, e)]);
+      if (e.phase === 'bless') {
+        const f = near(sim.fields.filter((ff) => ff.live), p.x, p.z)[0];
+        const [x, z] = sim.toWorld(f, (i - (n - 1) / 2) * 2.4, 0);
+        return task([go(x, z), work(8, 'bless', null, [f.x, f.z]), arrive(p, e)]);
+      }
+      return task([go(e.edge[0], e.edge[1]), arrive(p, e)]);
+    },
+    task(sim, v, e) {
+      if ((e.phase !== 'in' && e.phase !== 'pray') || e.done.has(v.id)) return null;
+      const K = KINDS.pilgrims;
+      return task([go(...K.row(sim, e, e.folk.indexOf(v.id), PRAY_FOLK, 1.8)), work(PRAY_T + 6, 'pray', null, K.face(sim, e)), doit(() => { e.done.add(v.id); })]);
+    },
+    log: ['Pilgrims in grey robes come walking along the road.', 'The pilgrims have blessed the fields and go on their way.'],
+  },
+
+  // A minstrel with a lute walks in and plays in the centre; the children follow him and dance round him, a few
+  // adults stop a while to listen; then he walks on.
+  minstrel: {
+    limit: DAY * 1.6,
+    view: { dist: 20, pitch: 0.5 },
+    ok: (sim) => daytime(sim, 0.24, 0.32),
+    start(sim, e) {
+      const c = centre(sim), edge = edgePoint(sim, c);
+      if (!edge) return false;
+      Object.assign(e, { edge, x: edge[0], z: edge[1], kids: [], phase: 'in' });
+      visitor(sim, 'minstrel', edge[0], edge[1], { dress: 0xb8322a, load: 'lute' });
+      for (const v of sim.villagers) if (free(sim, v) && stage(v) === 'child' && e.kids.length < MINSTREL_KIDS) { e.kids.push(v.id); sim.pullIn(v, e); }
+    },
+    tick(sim, e) {
+      const m = sim.visitors[0];
+      if (!m) return true;
+      e.x = m.x; e.z = m.z;
+      if (!allAt(sim, e)) return false;
+      if (e.phase === 'in') {
+        sim.setPhase(e, 'play', true);
+        const c = centre(sim);
+        const folk = near(sim.villagers.filter((v) => free(sim, v) && !v.ev && stage(v) === 'adult' && Math.hypot(v.x - c.x, v.z - c.z) < 70), c.x, c.z);
+        for (const v of folk.slice(0, MINSTREL_LISTEN)) sim.pullIn(v, e, true);
+      } else if (e.phase === 'play') sim.setPhase(e, 'out', true);
+      else return true;
+      return false;
+    },
+    visit(sim, p, e) {
+      const c = centre(sim);
+      if (e.phase === 'in') return task([go(...spot(sim, c.x, c.z, 0, 2)), arrive(p, e)]);
+      if (e.phase === 'play') return task([work(PLAY_T, 'lute'), arrive(p, e)]);
+      return task([go(e.edge[0], e.edge[1]), arrive(p, e)]);
+    },
+    task(sim, v, e) {
+      const m = sim.visitors[0], i = e.kids.indexOf(v.id);
+      if (!m || e.done.has(v.id)) return null;
+      if (i < 0) { // a listener: stands a while facing him, then goes back to work
+        if (e.phase !== 'play') return null;
+        return task([go(...spot(sim, m.x, m.z, 4.5, 7)), work(8 + sim.erng() * 6, 'idle', null, [m.x, m.z]), doit(() => { e.done.add(v.id); })]);
+      }
+      if (e.phase === 'out' && e.t - e.phaseT > FOLLOW_OUT) return null;
+      if (e.phase === 'play') { // a ring dance round him
+        const step = work(PLAY_T, 'dance', null, null, (dt) => {
+          const a = e.t * 0.3 + (i / e.kids.length) * Math.PI * 2;
+          stepToward(sim, v, m.x + Math.sin(a) * 3, m.z + Math.cos(a) * 3, 1.6, dt);
+        });
+        return task([go(...spot(sim, m.x, m.z, 2.5, 3.5)), step]);
+      }
+      // follow a few steps behind him, in a little crowd
+      const follow = work(DAY, 'idle', null, null, (dt) => {
+        if (e.phase === 'out' && e.t - e.phaseT > FOLLOW_OUT) { follow.t = 0; return; }
+        const back = 1.8 + (i % 3) * 0.8, side = ((i % 3) - 1) * 0.9 + (i > 2 ? 0.45 : 0);
+        const hx = Math.sin(m.heading), hz = Math.cos(m.heading);
+        if (stepToward(sim, v, m.x - hx * (back + (i > 2 ? 0.8 : 0)) + hz * side, m.z - hz * back - hx * side, v.speed * 1.15, dt)) v.anim = 'walk';
+      });
+      return task([go(...spot(sim, m.x, m.z, 1.5, 3)), follow]);
+    },
+    log: ['A minstrel with a lute comes along the road, and the children run to meet him.', 'The minstrel plays a last tune and walks on.'],
+  },
+
+  // Spring or summer, with hives: a swarm chases the villager nearest the hives, who runs for the water and jumps
+  // in (or, with no water near, runs a long loop until they lose him); the swarm goes home.
+  bees: {
+    limit: DAY * 1.2,
+    view: { dist: 20, pitch: 0.45 },
+    ok: (sim) => { const s = sim.seasonIndex(); return (s === 0 || s === 1) && daytime(sim, 0.26, 0.6) && !!sim.complete('hives'); },
+    start(sim, e) {
+      const h = sim.complete('hives');
+      const v = near(sim.villagers.filter((o) => free(sim, o) && (stage(o) === 'adult' || stage(o) === 'teen')), h.x, h.z)[0];
+      if (!v) return false;
+      const d = Math.hypot(h.x - v.x, h.z - v.z), s = d < 25 ? 1 : 4 / d; // a far victim: the swarm is already on him
+      const bx = v.x + (h.x - v.x) * s, bz = v.z + (h.z - v.z) * s;
+      Object.assign(e, { victim: v.id, bx, bz, x: bx, z: bz, hives: h.id, phase: 'chase' });
+      Object.assign(e, swimSpot(sim, v) || { route: 'loop' });
+      sim.pullIn(v, e);
+    },
+    tick(sim, e, dt) {
+      const v = sim.villager(e.victim), h = sim.byId(e.hives);
+      let tx = e.bx, tz = e.bz, sp = SWARM_SPEED;
+      if (e.phase === 'chase') {
+        if (!v) sim.setPhase(e, 'home');
+        else { tx = v.x; tz = v.z; if (e.swimming) sim.setPhase(e, 'swim'); else if (e.lost) sim.setPhase(e, 'home'); }
+      } else if (e.phase === 'swim') {
+        const a = e.t * 2;
+        tx = e.swim[0] + Math.sin(a) * 2; tz = e.swim[1] + Math.cos(a) * 2; sp = 2;
+        if (e.t - e.phaseT > SWIM_T * 0.8) sim.setPhase(e, 'home');
+      } else if (h) {
+        tx = h.x; tz = h.z;
+        if (Math.hypot(e.bx - h.x, e.bz - h.z) < 1 && (!v || e.done.has(v.id))) return true;
+      } else return true;
+      const dx = tx - e.bx, dz = tz - e.bz, L = Math.hypot(dx, dz), s = Math.min(L, sp * dt);
+      if (L > 0) { e.bx += (dx / L) * s; e.bz += (dz / L) * s; }
+      e.x = e.bx; e.z = e.bz;
+      return false;
+    },
+    task(sim, v, e) {
+      if (v.id !== e.victim || e.done.has(v.id)) return null;
+      const done = doit(() => { e.done.add(v.id); });
+      if (e.route === 'loop') {
+        if (e.lost) return task([work(3, 'wave'), done]);
+        const c = centre(sim), a0 = Math.atan2(v.x - c.x, v.z - c.z);
+        const legs = [1, 2, 3, 4].map((n) => ({ ...go(...spot(sim, c.x + Math.sin(a0 + n * 1.57) * LOOP_R, c.z + Math.cos(a0 + n * 1.57) * LOOP_R, 0, 4)), speed: FLEE, anim: 'run' }));
+        return task([...legs, doit(() => { e.lost = true; }), work(3, 'wave'), done]);
+      }
+      if (!e.swimming) return task([{ ...go(...e.shore), speed: FLEE, anim: 'run' }, { ...walk(...e.swim), anim: 'run' }, doit(() => { e.swimming = true; }), work(SWIM_T, 'swim'), walk(...e.shore), work(2, 'wave'), done]);
+      return task([work(2, 'swim'), walk(...e.shore), work(2, 'wave'), done]);
+    },
+    log: ['A swarm of bees! Someone runs for his life.', 'The bees settle back in their hives.'],
+  },
+};
+const TURNIP_GROW = DAY * 0.2, TURNIP_PULL = 8, TURNIP_CREW = 6, TURNIP_FOOD = 30;
+const PRAY_T = 12, PRAY_FOLK = 4, BLESS_GROWTH = 0.15, BLESS_FOOD = 6;
+const PLAY_T = DAY * 0.35, MINSTREL_KIDS = 8, MINSTREL_LISTEN = 4, FOLLOW_OUT = 10;
+const SWARM_SPEED = 3.6, FLEE = 1.7, SWIM_T = 6, LOOP_R = 24;
+export const EVENT_KINDS = Object.keys(KINDS);
+export const EVENT_LIMIT = Object.fromEntries(Object.entries(KINDS).map(([k, K]) => [k, K.limit]));
+
+// The nearest shore the villager can run to and the water a few steps out from it: { route, shore, swim } or null.
+function swimSpot(sim, v) {
+  const T = sim.terrain;
+  let best = null, bd = Infinity;
+  for (let dz = -90; dz <= 90; dz += 2) for (let dx = -90; dx <= 90; dx += 2) {
+    const x = v.x + dx, z = v.z + dz, k = T.cellOf(x, z), d = Math.hypot(dx, dz);
+    if (d >= bd || k < 0 || T.water[k] || T.waterDist[k] !== 1 || sim.occ[k] || sim.bridgeH[k] === sim.bridgeH[k]) continue;
+    const [gx, gz] = sim.waterGrad(x, z), w = T.cellOf(x + gx * 2.4, z + gz * 2.4);
+    if (w < 0 || !T.water[w] || sim.bridgeH[w] === sim.bridgeH[w]) continue;
+    bd = d; best = { shore: [x, z], swim: [x + gx * 2.4, z + gz * 2.4] };
+  }
+  return best && sim.findPath(v.x, v.z, ...best.shore) ? { route: 'water', ...best } : null;
+}
+
+export const EventLife = {
+  initEvents() {
+    this.erng = mulberry32(this.seed ^ 0x2545f491);
+    this.event = null;
+    this.lastEvent = null;
+    this.visitors = [];
+    this.nextEventT = this.t + this.eventGap();
+  },
+
+  eventGap() { return EVENT_MIN_GAP - Math.log(1 - this.erng()) * (EVENT_GAP - EVENT_MIN_GAP); },
+
+  // Starts an event of this kind now if it can happen here and now; false otherwise (also while another plays).
+  startEvent(kind) {
+    const K = KINDS[kind];
+    if (this.event || !K || !K.ok(this)) return false;
+    const e = { id: this.nextId++, kind, phase: 'start', x: 0, z: 0, t: 0, phaseT: 0, done: new Set() };
+    if (K.start(this, e) === false) { this.visitors = []; return false; }
+    this.event = e;
+    this.addLog(K.log[0], true);
+    return true;
+  },
+
+  // Once per sim step: the running event, or a roll for the next one.
+  updateEvent(dt) {
+    const e = this.event;
+    if (!e) {
+      if (this.t < this.nextEventT) return;
+      const kinds = this.villagers.length >= EVENT_MIN_POP && !this.hunger ? EVENT_KINDS.filter((k) => KINDS[k].ok(this)) : [];
+      if (!kinds.length || !this.startEvent(pick(this.erng, kinds))) this.nextEventT = this.t + EVENT_RETRY;
+      return;
+    }
+    e.t += dt;
+    const K = KINDS[e.kind];
+    for (const p of this.visitors) {
+      if (!p.task && p.at !== e.phase) p.task = K.visit(this, p, e);
+      if (p.task) updateVisitor(this, p, dt);
+      else { p.anim = 'idle'; p.animT += dt; }
+    }
+    if (K.tick(this, e, dt)) this.endEvent();
+    else if (e.t > K.limit) { e.timedOut = true; this.endEvent(); }
+  },
+
+  endEvent() {
+    const e = this.event;
+    for (const v of this.villagers) if (v.ev === e.id) { v.ev = 0; if (v.task?.event) abortTask(this, v); }
+    this.visitors = [];
+    this.event = null;
+    this.lastEvent = e;
+    this.addLog(KINDS[e.kind].log[1]);
+    this.nextEventT = this.t + this.eventGap();
+  },
+
+  // Into the event; planTask asks eventTask what he does there. soft (an audience): one at a job finishes it first,
+  // only a walk or a chat is broken off; dropping a half-felled tree or a catch at every comet starved small villages.
+  pullIn(v, e, soft = false) {
+    v.ev = e.id;
+    if (soft && (v.task?.onAbort || v.carry || v.mount || v.inBoat)) return;
+    abortTask(this, v);
+    v.wait = 0;
+  },
+
+  // Called by planTask for a villager in the event: his event task, or null to go back to normal life.
+  eventTask(v) {
+    const e = this.event;
+    const t = e && e.id === v.ev && KINDS[e.kind].task(this, v, e);
+    if (!t) return null;
+    t.event = true;
+    return t;
+  },
+
+  // retask: everyone in the event drops his current event task and asks for the new phase's one.
+  setPhase(e, phase, retask = false) {
+    e.phase = phase;
+    e.phaseT = e.t;
+    if (retask) for (const v of this.villagers) if (v.ev === e.id && v.task?.event) abortTask(this, v);
+  },
+
+  // Where the camera should look: the running event, else the wedding feast while it lasts.
+  focus() {
+    const e = this.event;
+    if (e) return { key: `event${e.id}`, x: e.x, z: e.z, look: e.look, ...KINDS[e.kind].view };
+    const w = this.wedding, f = this.dayFrac();
+    if (w && w.day === this.dayIndex() && f > WEDDING[0] && f < WEDDING[1]) {
+      const c = centre(this);
+      return { key: `wedding${w.day}`, x: c.x, z: c.z, dist: 24, pitch: 0.5 };
+    }
+    return null;
+  },
+};
+
+// A visitor runs the villagers' action executor, but only on its event tasks (never planTask).
+function updateVisitor(sim, p, dt) {
+  p.animT += dt;
+  if (p.wait > 0) { p.wait -= dt; p.anim = 'idle'; return; }
+  const a = p.task.actions[p.task.i];
+  if (!a) { p.task = null; return; }
+  const r = runAction(sim, p, a, dt);
+  if (r === 'done') p.task.i++;
+  else if (r === 'fail') { p.task = null; p.wait = 1.5; }
+}
