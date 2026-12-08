@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mulberry32 } from '../core/rng.js';
 import { Kit, MATS } from './kit.js';
+import { perVillage } from './pervillage.js';
 import { DAY } from '../sim/defs.js';
 import { SWING_ROPE, SEESAW_ARM, swingAngle, seesawTilt } from './models.js';
 
@@ -433,7 +434,7 @@ function pose(f, P) {
 // where back loads sit on the chest bone (log/planks on the right shoulder, carcass across the shoulders)
 const BACK = { log: [0.34, 0.5, 0], planks: [0.32, 0.5, 0], hides: [0.32, 0.5, 0], cloth: [0.32, 0.5, 0], carcass: [0, 0.52, -0.3] };
 
-export class VillagersView {
+class VillageFolk {
   constructor(scene, sim) {
     this.scene = scene;
     this.sim = sim;
@@ -778,3 +779,6 @@ export class VillagersView {
     void DAY;
   }
 }
+
+// One per village, made by the world view as villages appear.
+export const VillagersView = perVillage(VillageFolk);

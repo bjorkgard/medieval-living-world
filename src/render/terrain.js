@@ -229,12 +229,13 @@ export class TerrainView {
     this.roadT = 0.5;
     const W = this.sim.roads.wear, C = this.sim.roads.cobble, D = this.roadData;
     // key on the id set, not the count: a removal plus a new site in one tick keeps the count
+    const blds = this.sim.villages.flatMap((v) => v.buildings);
     let yardKey = '';
-    for (const bld of this.sim.buildings) yardKey += bld.id + ',';
+    for (const bld of blds) yardKey += bld.id + ',';
     if (yardKey !== this.yardVersion) {
       this.yardVersion = yardKey;
       this.yard = new Uint8Array(N * N);
-      for (const bld of this.sim.buildings) {
+      for (const bld of blds) {
         if (!bld.cells || bld.type === 'bridge' || bld.model === 'pen' || bld.model === 'byre' || bld.model === 'stable') continue; // grass inside pen, pasture and paddock
         for (const k of bld.cells) {
           const i = k % N, j = (k / N) | 0;

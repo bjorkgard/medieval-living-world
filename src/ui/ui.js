@@ -84,6 +84,7 @@ export class UI {
   }
 
   update(sim) {
+    const v = sim.villages[0]; // the village the HUD shows (the first, until one can be picked)
     const s = sim.seasonIndex();
     this.el('year').textContent = `Year ${sim.year()}`;
     const f = sim.dayFrac();
@@ -91,16 +92,16 @@ export class UI {
     this.el('season').textContent = `${SEASONS[s]} · day ${sim.dayOfSeason()}`;
     this.el('meta').textContent = `${tod[0].toUpperCase() + tod.slice(1)}, ${WEATHER[sim.weather.kind]}`;
     this.el('bar').style.width = `${(((sim.t / YEAR) % 1) * 100).toFixed(1)}%`;
-    this.el('pop').textContent = sim.villagers.length;
-    for (const [k, el] of Object.entries(this.res)) el.textContent = Math.floor(sim.res[k]);
-    const last = sim.log[sim.log.length - 1];
+    this.el('pop').textContent = v.villagers.length;
+    for (const [k, el] of Object.entries(this.res)) el.textContent = Math.floor(v.res[k]);
+    const last = v.log[v.log.length - 1];
     if (last && last.t !== this.lastLogT) {
       this.lastLogT = last.t;
-      const items = sim.log.slice(this.logEl.classList.contains('big') ? 0 : -7).reverse();
+      const items = v.log.slice(this.logEl.classList.contains('big') ? 0 : -7).reverse();
       this.el('log').innerHTML = items.map((e) => `<div class="e"><span class="t">${e.year}, ${e.season.toLowerCase()}</span>${e.msg}</div>`).join('');
     }
-    while (sim.toasts.length) {
-      const t = sim.toasts.shift();
+    while (v.toasts.length) {
+      const t = v.toasts.shift();
       const d = document.createElement('div');
       d.className = 'toast';
       d.textContent = t.msg;

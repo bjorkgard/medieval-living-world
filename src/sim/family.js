@@ -1,5 +1,5 @@
 // Family life: marriage and wedding feasts, births, family houses that grow, teen hikes, old age, death and graves.
-// Methods mixed into Sim (sim.js), so they read like the rest of the simulation.
+// Methods mixed into Village (sim.js), so they read like the rest of the simulation.
 import { pick } from '../core/rng.js';
 import { DEFS, DAY, SEASON, AGE, FAMILY_CAP, MAX_POP, stageOf } from './defs.js';
 import { abortTask } from './villagers.js';

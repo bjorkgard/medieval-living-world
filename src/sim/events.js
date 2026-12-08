@@ -2,7 +2,7 @@
 // the pen, the tax collector, a knight errant, a child lost in the forest, a fire, a robber, Robin Hood. At most one
 // plays at a time; it pulls villagers off their work into event tasks, and sim.focus() tells the camera where to look.
 // A caught robber outlives his event: he stands in the stocks (sim.pillory) for days while normal life goes on.
-// Methods mixed into Sim (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
+// Methods mixed into Village (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
 import { mulberry32, pick } from '../core/rng.js';
 import { DAY, SEASON, HERDS, TRADE_CAP, stageOf } from './defs.js';
 import { abortTask, runAction, go, walk, work, doit, task, WEDDING, FUNERAL } from './villagers.js';
