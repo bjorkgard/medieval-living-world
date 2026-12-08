@@ -12,7 +12,7 @@ const SEEDS = [1, 42, 1337, 2024, 90210, 777];
 
 for (const seed of SEEDS) {
   test(`seed ${seed}: village grows within 15 min at 5x`, () => {
-    const sim = createSimulation(seed);
+    const sim = createSimulation(seed).villages[0];
     const startSeason = sim.snapshot().season;
     const seasons = new Set([startSeason]);
     const dt = 0.1;
@@ -33,7 +33,7 @@ for (const seed of SEEDS) {
 }
 
 test('snapshot shape matches window.__world contract', () => {
-  const w = createSimulation(5).snapshot();
+  const w = createSimulation(5).villages[0].snapshot();
   for (const k of ['year', 'season', 'population', 'buildings', 'felledTrees', 'roadCells']) assert.ok(k in w, k);
   assert.ok(Array.isArray(w.buildings));
   for (const b of w.buildings) assert.ok(typeof b.type === 'string' && typeof b.stage === 'string');
@@ -46,7 +46,7 @@ const WORK_ANIMS = new Set(['hammer', 'pick']);
 
 // A house at `stage` with its materials delivered, and n builders already standing on their crew spots.
 function crewSite(n, stage = 1, seed = 7) {
-  const sim = createSimulation(seed);
+  const sim = createSimulation(seed).villages[0];
   const p = sim.findPlot('house');
   const b = sim.addBuilding('house', p.x, p.z, p.rot, stage);
   for (const [r, k] of sim.stageNeeds(b)) b.delivered[r] = k;
@@ -75,7 +75,7 @@ function stageTime(n) {
 }
 
 test('crew: a building never has more than 10 crew members', () => {
-  const sim = createSimulation(42);
+  const sim = createSimulation(42).villages[0];
   const e = sim.entry;
   for (let i = 0; i < 40; i++) sim.spawnVillager(e.x + (i % 7) - 3, e.z + Math.floor(i / 7) - 3, i % 2 === 0);
   let maxSeen = 0;
@@ -99,7 +99,7 @@ test('crew: N builders finish a stage ~N times faster than one', () => {
 
 test('crew: builders skip unreachable crew spots instead of retrying them forever', () => {
   // seed 90210: the nearest free farm spot had no path, so every builder stalled on it
-  const sim = createSimulation(90210);
+  const sim = createSimulation(90210).villages[0];
   for (let t = 0; t < 6000; t += 0.1) sim.update(0.1);
   const built = sim.buildings.filter((b) => b.stage === 5 && !b.initial).length;
   assert.ok(built >= 10, `>=10 buildings by 6000 s, got ${built}`);
@@ -141,7 +141,7 @@ const TRADE_SECONDS = 12000;
 const tradeRuns = new Map();
 function tradeRun(seed) {
   if (tradeRuns.has(seed)) return tradeRuns.get(seed);
-  const sim = createSimulation(seed);
+  const sim = createSimulation(seed).villages[0];
   const r = { sim, stockTicks: { butcher: 0, bakery: 0 }, made: { leather: 0, cloth: 0, ale: 0 }, slaughtered: 0, herdEmpty: false, max: {}, popAt9000: 0, kinds: new Set(), outside: [], rides: { leisure: new Set(), work: new Set() }, oxPlow: 0, horseCount: [] };
   const herdPrev = new Map();
   const waiting = new Map(); // building id -> seconds a stage waited on leather/cloth
@@ -257,7 +257,7 @@ for (const seed of TRADE_SEEDS) {
 
   test(`horses seed ${seed}: villagers take leisure rides`, () => {
     // Not "by 12000 s": a stable finished in winter has no leisure rides until spring. Own sim, so the cached run stays untouched.
-    const sim = createSimulation(seed);
+    const sim = createSimulation(seed).villages[0];
     const dt = 0.1;
     let open = 0; // seconds since the stable was complete in which a ride is allowed (not winter, no hunger, food in stock)
     let rode = false;
@@ -294,7 +294,7 @@ test('horses: workers ride to distant work in a long game', () => {
 });
 
 test('trades: the smith keeps his place in a big village with every trade', () => {
-  const sim = createSimulation(3);
+  const sim = createSimulation(3).villages[0];
   const { x, z } = sim.site;
   for (const [i, type] of ['smithy', 'sawmill', 'butcher', 'bakery', 'tannery', 'weaver', 'brewery'].entries()) sim.addBuilding(type, x + 40 + i * 15, z + 40, 0, 5);
   for (let i = 0; i < 4; i++) sim.addBuilding('house', x - 40 - i * 12, z - 40, 0, 0);
@@ -307,7 +307,7 @@ test('trades: the smith keeps his place in a big village with every trade', () =
 });
 
 test('builders: a delivery aborted before pickup releases its booking', () => {
-  const sim = createSimulation(7);
+  const sim = createSimulation(7).villages[0];
   const p = sim.findPlot('house');
   const b = sim.addBuilding('house', p.x, p.z, p.rot, 1); // stage 1 needs planks
   sim.villagers.length = 0;
@@ -322,7 +322,7 @@ test('builders: a delivery aborted before pickup releases its booking', () => {
 });
 
 test('trades: leather and cloth are only required once their producer is complete', () => {
-  const sim = createSimulation(3);
+  const sim = createSimulation(3).villages[0];
   const keep = sim.addBuilding('keep', sim.site.x + 60, sim.site.z, 0, 2);
   const church = sim.addBuilding('church', sim.site.x - 60, sim.site.z, 0, 3);
   const has = (b, r) => sim.stageNeeds(b).some(([x]) => x === r);
@@ -333,7 +333,7 @@ test('trades: leather and cloth are only required once their producer is complet
 });
 
 test('trades: buying at a shop moves its stock into the food store', () => {
-  const sim = createSimulation(7);
+  const sim = createSimulation(7).villages[0];
   const p = sim.findPlot('butcher');
   const shop = sim.addBuilding('butcher', p.x, p.z, p.rot, 5);
   shop.stock = 10;
@@ -350,7 +350,7 @@ test('trades: buying at a shop moves its stock into the food store', () => {
 
 // One villager on a fixed job at midday; only villagers tick, so the clock stays put.
 function lone(seed, job) {
-  const sim = createSimulation(seed);
+  const sim = createSimulation(seed).villages[0];
   sim.villagers.length = 0;
   sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.6;
   const v = sim.spawnVillager(sim.site.x, sim.site.z, false);
@@ -706,7 +706,7 @@ test('builders: when every bed is taken, a house is served before older projects
 });
 
 test('planner: a house starts even when trade projects fill every slot while beds are full', () => {
-  const sim = createSimulation(7);
+  const sim = createSimulation(7).villages[0];
   const { x, z } = sim.site;
   sim.addBuilding('sawpit', x, z + 40, 0, 5);
   sim.addBuilding('butcher', x + 40, z + 40, 0, 0); // the only project slot at 2 villagers
@@ -753,7 +753,7 @@ test('builders: an unstaffed site gets a worker before an older site fills its c
 });
 
 test('food: an empty store is topped up from meat, grain and shop stock before the village goes hungry', () => {
-  const sim = createSimulation(7);
+  const sim = createSimulation(7).villages[0];
   const { x, z } = sim.site;
   const shop = sim.addBuilding('bakery', x + 40, z + 40, 0, 5);
   shop.stock = 30;
@@ -767,7 +767,7 @@ test('food: an empty store is topped up from meat, grain and shop stock before t
 // ---------------------------------------------------------------- family life
 // A village of n adults (alternating men and women) beside the camp; only the calls each test makes run.
 function village(n, seed = 7) {
-  const sim = createSimulation(seed);
+  const sim = createSimulation(seed).villages[0];
   const { x, z } = sim.site;
   while (sim.villagers.length < n) sim.spawnVillager(x + (sim.villagers.length % 5), z + 2, sim.villagers.length % 2 === 1);
   return sim;

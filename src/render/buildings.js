@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { buildModel, swingAngle, seesawTilt, HIVE_SKEPS } from './models.js';
 import { Kit, MATS } from './kit.js';
+import { perVillage } from './pervillage.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const _v = new THREE.Vector3();
@@ -10,7 +11,7 @@ const riding = (sim, anim) => sim.villagers.some((v) => v.anim === anim && v.vis
 let CHAR = null; // a burnt ruin's blackened timber and stone
 const charMat = () => (CHAR ||= new THREE.MeshStandardMaterial({ color: 0x1e1915, roughness: 1 }));
 
-export class BuildingsView {
+class VillageBuildings {
   constructor(scene, sim, effects, vegetation) {
     this.scene = scene;
     this.sim = sim;
@@ -336,3 +337,6 @@ function geosOwned(group, byMat) {
   for (const list of byMat.values()) if (list.length === 1 && group.children.some((m) => m.geometry === list[0])) return true;
   return false;
 }
+
+// One per village, made by the world view as villages appear.
+export const BuildingsView = perVillage(VillageBuildings);

@@ -81,7 +81,7 @@ export class FieldsView {
   }
 
   update() {
-    for (const f of this.sim.fields) {
+    for (const f of this.sim.villages.flatMap((v) => v.fields)) {
       if (!f.live) continue;
       let v = this.views.get(f.id);
       if (!v) { v = this.make(f); this.views.set(f.id, v); }

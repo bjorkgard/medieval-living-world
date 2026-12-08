@@ -22,14 +22,15 @@ const ROAD_SHY = 0.1; // each child or wife in the village makes a road arrival 
 const FEED_FIRST_POP = 10; // workers before a hungry village puts food jobs ahead of building
 
 export function createSimulation(seed) {
-  return new Sim(seed);
+  return new World(seed);
 }
 
-export class Sim {
+// The map and what every village shares: time, terrain, trees, weather, the cell grids, the road net and the ids.
+// site and entry are where worldgen put the first camp and its road.
+export class World {
   constructor(seed) {
     this.seed = seed;
     this.rng = mulberry32(seed);
-    this.frng = mulberry32(seed ^ 0x5f3759df); // family life rolls its own dice, so weddings and births do not reshuffle the rest
     const w = generateWorld(this.rng);
     Object.assign(this, w);
     this.t = DAY * 0.28;
@@ -41,40 +42,36 @@ export class Sim {
     this.extraCost = new Float32Array(NN);
     this.pf = new Pathfinder((k) => this.costAt(k));
     this.noPath = new Map(); // start cell * NN + target cell -> sim time until which findPath refuses it
-    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0, honey: 0 };
-    this.sales = 0; // food moved from shop counters into the store by villagers' errands
-    this.made = {}; // livestock products so far: eggs, milk, honey, and each slaughter's cut and hides
-    this.buildings = [];
-    this.villagers = [];
-    this.fields = [];
-    this.boats = [];
     this.nextId = 1;
-    this.felledTrees = 0;
     this.dirtyTrees = new Set();
     this.terrainDirty = [];
-    this.log = [];
-    this.toasts = [];
     this.snow = 0;
     this.weather = { kind: 'clear', cloud: 0.25, precip: 0, target: { cloud: 0.25, precip: 0 }, timer: DAY * 0.8 };
     this.wind = 0.4;
-    this.festival = 0;
-    this.wedding = null; // { a, b, day }: the afternoon feast
-    this.funeral = null; // { day, at, guests }
-    this.hike = null; // teens camping out: { id, x, z, rot, members, pitched, until }
     this.harsh = false;
-    this.hunger = false;
-    this.center = { x: this.site.x, z: this.site.z };
-    this.plannerT = 0;
-    this.lastDay = this.dayIndex();
-    this.lastSeason = this.seasonIndex();
-    this.lastYear = this.year();
-    this.popMilestone = 0;
-    this.usedNames = new Set();
-    this.setupCamp();
-    initAnimals(this);
-    this.initEvents();
-    this.addLog(`Year ${START_YEAR}. Two settlers make camp by the water.`, true);
+    // the first village draws from the world's own stream, so a seed plays out as it did before villages were split out
+    this.villages = [new Village(this, { seed, rng: this.rng, site: this.site, entry: this.entry })];
   }
+
+  // Village plans and calendar turns, then the weather, then everything that moves: the order the rng is drawn in.
+  update(dt) {
+    this.t += dt;
+    for (const v of this.villages) v.plan(dt);
+    this.updateWeather(dt);
+    this.updateTrees(dt);
+    for (const v of this.villages) v.step(dt);
+  }
+
+  // Where the camera should look: the first village with something on.
+  focus() {
+    for (const v of this.villages) {
+      const f = v.focus();
+      if (f) return f;
+    }
+    return null;
+  }
+
+  snapshot() { return this.villages[0].snapshot(); }
 
   // ---------- calendar ----------
   dayIndex() { return Math.floor(this.t / DAY); }
@@ -152,6 +149,109 @@ export class Sim {
     return this.toWorld(b, 0, b.d / 2 + 1.3);
   }
 
+  // ---------- trees ----------
+  treesNear(x, z, r) {
+    const out = [];
+    const b0 = Math.floor((x - r + HALF) / BUCKET), b1 = Math.floor((x + r + HALF) / BUCKET);
+    const c0 = Math.floor((z - r + HALF) / BUCKET), c1 = Math.floor((z + r + HALF) / BUCKET);
+    for (let j = Math.max(0, c0); j <= Math.min(BN - 1, c1); j++)
+      for (let i = Math.max(0, b0); i <= Math.min(BN - 1, b1); i++)
+        for (const tr of this.buckets[j * BN + i]) if (Math.hypot(tr.x - x, tr.z - z) <= r) out.push(tr);
+    return out;
+  }
+
+  markTree(tr) { this.dirtyTrees.add(tr.id); }
+
+  updateTrees(dt) {
+    this.treeTick = (this.treeTick || 0) + dt;
+    if (this.treeTick < 2) return;
+    const step = this.treeTick;
+    this.treeTick = 0;
+    for (const tr of this.trees) {
+      if (tr.state === 'sapling') {
+        const g0 = tr.growth;
+        tr.growth = Math.min(1, tr.growth + step / (YEAR * 1.6));
+        if (tr.growth >= 1) tr.state = 'standing';
+        if (Math.floor(g0 * 20) !== Math.floor(tr.growth * 20) || tr.state === 'standing') this.markTree(tr);
+      }
+      if (tr.stump) {
+        tr.stumpAge = (tr.stumpAge || 0) + step;
+        if (tr.stumpAge > YEAR * 4) { tr.stump = false; this.markTree(tr); }
+      }
+    }
+  }
+
+  // unit vector pointing toward nearest water
+  waterGrad(x, z) {
+    const T = this.terrain;
+    const wd = (dx, dz) => { const k = T.cellOf(x + dx, z + dz); return k < 0 ? 255 : T.waterDist[k]; };
+    let gx = wd(4, 0) - wd(-4, 0), gz = wd(0, 4) - wd(0, -4);
+    const L = Math.hypot(gx, gz) || 1;
+    return [-gx / L, -gz / L];
+  }
+
+  // harsh: a harsh winter, rolled by a village's onSeason
+  updateWeather(dt) {
+    const w = this.weather;
+    w.timer -= dt;
+    if (w.timer <= 0) {
+      w.timer = DAY * (0.5 + this.rng() * 1.2);
+      const s = this.seasonIndex();
+      const r = this.rng();
+      const wet = [0.25, 0.15, 0.35, 0.4][s] * (this.harsh ? 1.5 : 1);
+      if (r < wet) { w.kind = s === 3 ? 'snow' : 'rain'; w.target = { cloud: 0.85, precip: 0.5 + this.rng() * 0.5 }; }
+      else if (r < wet + 0.3) { w.kind = 'cloudy'; w.target = { cloud: 0.6, precip: 0 }; }
+      else { w.kind = 'clear'; w.target = { cloud: 0.1 + this.rng() * 0.25, precip: 0 }; }
+      this.wind = 0.2 + this.rng() * (w.kind === 'clear' ? 0.5 : 1);
+    }
+    const k = Math.min(1, dt * 0.08);
+    w.cloud += (w.target.cloud - w.cloud) * k;
+    w.precip += (w.target.precip - w.precip) * k;
+    if (this.seasonIndex() !== 3 && w.kind === 'snow') w.kind = 'rain';
+    const s = this.seasonIndex();
+    if (s === 3) this.snow = Math.min(1, this.snow + dt * (0.006 + (w.kind === 'snow' ? w.precip * 0.035 : 0)) * (this.harsh ? 1.5 : 1));
+    else this.snow = Math.max(0, this.snow - dt * (s === 0 ? 0.016 : 0.05));
+  }
+}
+
+// One settlement: its people, buildings, stores, plans and happenings. The world's shared state and helpers read as
+// its own (SHARED and the forwarding below), so village code keeps writing this.terrain, this.occ, this.t, this.findPath.
+export class Village {
+  constructor(world, { seed, rng, site, entry }) {
+    this.world = world;
+    this.seed = seed;
+    this.rng = rng;
+    this.frng = mulberry32(seed ^ 0x5f3759df); // family life rolls its own dice, so weddings and births do not reshuffle the rest
+    this.site = site;
+    this.entry = entry;
+    this.res = { logs: 4, planks: 8, stone: 6, food: 60, iron: 0, tools: 4, meat: 0, grain: 0, hides: 0, leather: 0, wool: 0, cloth: 0, ale: 0, honey: 0 };
+    this.sales = 0; // food moved from shop counters into the store by villagers' errands
+    this.made = {}; // livestock products so far: eggs, milk, honey, and each slaughter's cut and hides
+    this.buildings = [];
+    this.villagers = [];
+    this.fields = [];
+    this.boats = [];
+    this.felledTrees = 0;
+    this.log = [];
+    this.toasts = [];
+    this.festival = 0;
+    this.wedding = null; // { a, b, day }: the afternoon feast
+    this.funeral = null; // { day, at, guests }
+    this.hike = null; // teens camping out: { id, x, z, rot, members, pitched, until }
+    this.hunger = false;
+    this.center = { x: this.site.x, z: this.site.z };
+    this.plannerT = 0;
+    this.lastDay = this.dayIndex();
+    this.lastSeason = this.seasonIndex();
+    this.lastYear = this.year();
+    this.popMilestone = 0;
+    this.usedNames = new Set();
+    this.setupCamp();
+    initAnimals(this);
+    this.initEvents();
+    this.addLog(`Year ${START_YEAR}. Two settlers make camp by the water.`, true);
+  }
+
   // ---------- buildings ----------
   addBuilding(type, x, z, rot, stage = 0, extra = {}) {
     const def = DEFS[type];
@@ -197,16 +297,6 @@ export class Sim {
     }
   }
 
-  treesNear(x, z, r) {
-    const out = [];
-    const b0 = Math.floor((x - r + HALF) / BUCKET), b1 = Math.floor((x + r + HALF) / BUCKET);
-    const c0 = Math.floor((z - r + HALF) / BUCKET), c1 = Math.floor((z + r + HALF) / BUCKET);
-    for (let j = Math.max(0, c0); j <= Math.min(BN - 1, c1); j++)
-      for (let i = Math.max(0, b0); i <= Math.min(BN - 1, b1); i++)
-        for (const tr of this.buckets[j * BN + i]) if (Math.hypot(tr.x - x, tr.z - z) <= r) out.push(tr);
-    return out;
-  }
-
   findTree(x, z) {
     for (let r = 24; r <= 200; r += 24) {
       let best = null, bd = Infinity;
@@ -223,8 +313,6 @@ export class Sim {
     }
     return null;
   }
-
-  markTree(tr) { this.dirtyTrees.add(tr.id); }
 
   complete(type) { return this.buildings.find((b) => b.model === type && b.stage === 5); }
   completeAll(type) { return this.buildings.filter((b) => b.model === type && b.stage === 5); }
@@ -414,15 +502,6 @@ export class Sim {
       }
       return deep >= 5;
     });
-  }
-
-  // unit vector pointing toward nearest water
-  waterGrad(x, z) {
-    const T = this.terrain;
-    const wd = (dx, dz) => { const k = T.cellOf(x + dx, z + dz); return k < 0 ? 255 : T.waterDist[k]; };
-    let gx = wd(4, 0) - wd(-4, 0), gz = wd(0, 4) - wd(0, -4);
-    const L = Math.hypot(gx, gz) || 1;
-    return [-gx / L, -gz / L];
   }
 
   roadDir(x, z) {
@@ -823,28 +902,6 @@ export class Sim {
     if (s === 3) for (const f of this.fields) if (f.state !== 'grass' && f.state !== 'plowed') { f.state = 'grass'; f.growth = 0; f.progress = 0; f.row = 0; }
   }
 
-  updateWeather(dt) {
-    const w = this.weather;
-    w.timer -= dt;
-    if (w.timer <= 0) {
-      w.timer = DAY * (0.5 + this.rng() * 1.2);
-      const s = this.seasonIndex();
-      const r = this.rng();
-      const wet = [0.25, 0.15, 0.35, 0.4][s] * (this.harsh ? 1.5 : 1);
-      if (r < wet) { w.kind = s === 3 ? 'snow' : 'rain'; w.target = { cloud: 0.85, precip: 0.5 + this.rng() * 0.5 }; }
-      else if (r < wet + 0.3) { w.kind = 'cloudy'; w.target = { cloud: 0.6, precip: 0 }; }
-      else { w.kind = 'clear'; w.target = { cloud: 0.1 + this.rng() * 0.25, precip: 0 }; }
-      this.wind = 0.2 + this.rng() * (w.kind === 'clear' ? 0.5 : 1);
-    }
-    const k = Math.min(1, dt * 0.08);
-    w.cloud += (w.target.cloud - w.cloud) * k;
-    w.precip += (w.target.precip - w.precip) * k;
-    if (this.seasonIndex() !== 3 && w.kind === 'snow') w.kind = 'rain';
-    const s = this.seasonIndex();
-    if (s === 3) this.snow = Math.min(1, this.snow + dt * (0.006 + (w.kind === 'snow' ? w.precip * 0.035 : 0)) * (this.harsh ? 1.5 : 1));
-    else this.snow = Math.max(0, this.snow - dt * (s === 0 ? 0.016 : 0.05));
-  }
-
   updateFields(dt) {
     const s = this.seasonIndex();
     for (const f of this.fields) {
@@ -857,25 +914,6 @@ export class Sim {
     }
   }
 
-  updateTrees(dt) {
-    this.treeTick = (this.treeTick || 0) + dt;
-    if (this.treeTick < 2) return;
-    const step = this.treeTick;
-    this.treeTick = 0;
-    for (const tr of this.trees) {
-      if (tr.state === 'sapling') {
-        const g0 = tr.growth;
-        tr.growth = Math.min(1, tr.growth + step / (YEAR * 1.6));
-        if (tr.growth >= 1) tr.state = 'standing';
-        if (Math.floor(g0 * 20) !== Math.floor(tr.growth * 20) || tr.state === 'standing') this.markTree(tr);
-      }
-      if (tr.stump) {
-        tr.stumpAge = (tr.stumpAge || 0) + step;
-        if (tr.stumpAge > YEAR * 4) { tr.stump = false; this.markTree(tr); }
-      }
-    }
-  }
-
   addLog(msg, toast = false) {
     const entry = { t: this.t, year: this.year(), season: SEASONS[this.seasonIndex()], msg };
     this.log.push(entry);
@@ -883,8 +921,8 @@ export class Sim {
     if (toast) this.toasts.push(entry);
   }
 
-  update(dt) {
-    this.t += dt;
+  // World.update calls plan, then the weather, then step: the order the rng was drawn in before the split.
+  plan(dt) {
     const day = this.dayIndex();
     if (day !== this.lastDay) { this.lastDay = day; this.daily(); }
     const s = this.seasonIndex();
@@ -898,9 +936,10 @@ export class Sim {
       this.assignJobs();
       this.updateCenter();
     }
-    this.updateWeather(dt);
+  }
+
+  step(dt) {
     this.updateFields(dt);
-    this.updateTrees(dt);
     for (const b of this.buildings) if (b.active > 0) b.active -= dt;
     for (const v of this.villagers) { v.age += dt / YEAR; updateVillager(this, v, dt); }
     updateAnimals(this, dt);
@@ -927,6 +966,14 @@ export class Sim {
   }
 }
 
-Object.assign(Sim.prototype, FamilyLife, EventLife);
+Object.assign(Village.prototype, FamilyLife, EventLife);
+
+// World state a village reads and writes as its own. The cell grids, roads and ids are one for all villages.
+const SHARED = ['t', 'terrain', 'trees', 'buckets', 'quarries', 'roads', 'occ', 'reserved', 'room', 'bridgeH', 'extraCost',
+  'pf', 'noPath', 'nextId', 'dirtyTrees', 'terrainDirty', 'weather', 'wind', 'snow', 'harsh'];
+for (const k of SHARED) Object.defineProperty(Village.prototype, k, { get() { return this.world[k]; }, set(x) { this.world[k] = x; } });
+// World methods a village does not have itself run on the world: the calendar, paths, trees, and update (which
+// advances the whole world, so a village handle in tests and dev tools can drive it).
+for (const k of Object.getOwnPropertyNames(World.prototype)) if (!(k in Village.prototype)) Village.prototype[k] = function (...a) { return this.world[k](...a); };
 
 export { abortTask, ROAD_WEAR };

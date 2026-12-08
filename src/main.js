@@ -99,7 +99,7 @@ function seasonCurves(s) {
 }
 
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
-if (import.meta.env.DEV) window.__view = { camera, controls, sim, renderer, scene, setSpeed: (s) => setSpeed(s) }; // dev-only hook for visual checks
+if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s) }; // dev-only hook for visual checks
 
 // Camera director: flies to a village event (or the wedding feast) at a closer zoom and follows it. Grabbing the
 // controls hands the camera back until the next event; the camera stays where it is when the event ends.
@@ -186,7 +186,7 @@ function frame(now) {
   if (camera.position.y < minY) camera.position.y = minY;
   camTarget.copy(t);
 
-  sky.update(dayFrac, seasonPos, sim.weather, t, time, sim.event?.kind === 'comet' ? sim.event : null);
+  sky.update(dayFrac, seasonPos, sim.weather, t, time, sim.villages.find((v) => v.event?.kind === 'comet')?.event ?? null);
   G.uNight.value = sky.night;
   water.update(time, sky, sim.weather);
   water.uniforms.uIce.value = smoothstep(0.4, 1, sim.snow) * 0.35;

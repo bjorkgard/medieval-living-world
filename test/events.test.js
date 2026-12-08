@@ -18,7 +18,7 @@ function at(sim, season, frac) {
 
 // A small finished village: farm with live fields, hives, chapel, houses, 10 adults and 3 children.
 function village(seed = 42) {
-  const sim = createSimulation(seed);
+  const sim = createSimulation(seed).villages[0];
   const put = (type) => {
     const p = sim.findPlot(type);
     const b = sim.addBuilding(type, p.x, p.z, p.rot, 5);
@@ -155,7 +155,7 @@ test('events: no bee swarm without hives or in autumn', () => {
 });
 
 test('events: the scheduler draws no main dice, so a village plays exactly as before until its first event', () => {
-  const a = createSimulation(42), b = createSimulation(42);
+  const a = createSimulation(42).villages[0], b = createSimulation(42).villages[0];
   b.nextEventT = Infinity;
   while (a.t < a.nextEventT - 0.2) { a.update(0.1); b.update(0.1); }
   assert.ok(a.t > EVENT_MIN_GAP, `first event roll at ${a.t.toFixed(0)} s`);
@@ -164,7 +164,7 @@ test('events: the scheduler draws no main dice, so a village plays exactly as be
 });
 
 test('events: random events fire rarely, one at a time, at least the minimum gap apart', () => {
-  const sim = createSimulation(1);
+  const sim = createSimulation(1).villages[0];
   const runs = [];
   let cur = null;
   for (let i = 0; i < 9000 / 0.1; i++) {
@@ -181,7 +181,7 @@ test('events: random events fire rarely, one at a time, at least the minimum gap
 });
 
 test('events: gaps between random events average two seasons and are never under one', () => {
-  const sim = createSimulation(7);
+  const sim = createSimulation(7).villages[0];
   const gaps = Array.from({ length: 4000 }, () => sim.eventGap());
   const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
   assert.equal(EVENT_GAP, SEASON * 2);
@@ -533,7 +533,7 @@ test('events: no event starts on a funeral morning before the funeral; one still
 
 // carried note: the butcher rechecks the animal before he takes it
 test('events: the butcher never takes an animal that broke out while he walked to it', () => {
-  const sim = createSimulation(7);
+  const sim = createSimulation(7).villages[0];
   sim.villagers.length = 0;
   sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.6;
   sim.nextEventT = Infinity;
@@ -572,7 +572,7 @@ test('events: an escaped animal is let go inside its yard', () => {
 
 // carried note: pilgrims timed out in grown villages, where chapel and fields lie far from the road in
 test('events: pilgrims in a spread-out village (chapel and fields far from the road) finish their round', () => {
-  const sim = createSimulation(42);
+  const sim = createSimulation(42).villages[0];
   const c = sim.site, en = sim.entry, a0 = Math.atan2(en.x - c.x, en.z - c.z);
   const far = (type, a) => {
     for (let r = 75; r < 120; r += 3) for (let da = 0; da < 1.2; da += 0.1) for (const sg of [1, -1]) {
@@ -750,8 +750,8 @@ test('events: the robber steals at dusk or night and is caught and put in the st
     });
     const at3 = JSON.stringify(when, (k, f) => (typeof f === 'number' ? +f.toFixed(3) : f));
     assert.ok(when.steal !== undefined && dark(when.steal), `seed ${seed}: theft not in the dark ${at3}`);
-    assert.ok(when.catch !== undefined && sim.isNight.call({ dayFrac: () => when.catch }), `seed ${seed}: caught outside the night ${at3}`);
-    assert.ok(when.lock !== undefined && sim.isNight.call({ dayFrac: () => when.lock }), `seed ${seed}: locked in the stocks outside the night ${at3}`);
+    assert.ok(when.catch !== undefined && sim.world.isNight.call({ dayFrac: () => when.catch }), `seed ${seed}: caught outside the night ${at3}`);
+    assert.ok(when.lock !== undefined && sim.world.isNight.call({ dayFrac: () => when.lock }), `seed ${seed}: locked in the stocks outside the night ${at3}`);
   }
 });
 

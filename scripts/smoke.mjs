@@ -100,7 +100,7 @@ async function main() {
       if (type.startsWith('event:') || type === 'wedding' || type === 'stocks') {
         const [, kind, phase, extra] = type.match(/^(?:event:)?([a-z]+)(?:@([a-z]+))?(?:\+(\d+))?$/);
         const at = await evalJS(`(() => {
-          const { sim: s, setSpeed } = window.__view;
+          const { village: s, setSpeed } = window.__view;
           s.nextEventT = Infinity; // only the event asked for
           for (let i = 0; i < 20000 && s.event; i++) s.update(0.1);
           if (${kind === 'stocks'}) {
@@ -147,7 +147,7 @@ async function main() {
       }
       if (PICK[type]) {
         const at = await evalJS(`(() => {
-          const { sim: s, camera, controls, setSpeed } = window.__view;
+          const { village: s, camera, controls, setSpeed } = window.__view;
           let o = null;
           for (let i = 0; i < 20000; i++) { if (!s.isNight() && s.dayFrac() > 0.3 && (o = ${PICK[type]})) break; s.update(0.1); }
           if (!o) return false;
@@ -175,7 +175,7 @@ async function main() {
         continue;
       }
       const framed = await evalJS(`(() => {
-        const { sim, camera, controls } = window.__view;
+        const { village: sim, camera, controls } = window.__view;
         const b = sim.buildings.find((x) => x.type === '${type}' && x.stage === 5);
         if (!b) return false;
         const r = Math.max(b.w, b.d) * 0.9 + 5, fx = Math.sin(b.rot), fz = Math.cos(b.rot);

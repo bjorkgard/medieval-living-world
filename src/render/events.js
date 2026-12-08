@@ -4,6 +4,7 @@
 // animals are drawn with the livestock; a burnt ruin with the buildings.
 import * as THREE from 'three';
 import { Kit, MATS } from './kit.js';
+import { perVillage } from './pervillage.js';
 
 const SWARM_N = 120, TORCH_N = 6, MUD_FLY = 0.5;
 // Mud on the board and on the robber (stocks frame: z ahead of him, y up), shown one by one as he gets dirtier.
@@ -13,7 +14,7 @@ const MUD = [[0.05, 1.47, 0.56], [-0.1, 1.38, 0.66], [0.12, 1.3, 0.66], [0.42, 1
 // above the roof rather than hidden inside it.
 const FLAMES = [[-0.3, 0, 1], [-0.05, 0, 1], [0.2, 0, 1], [0.3, -0.25, 0.75], [-0.2, 0.25, 0.75]];
 
-export class EventsView {
+class VillageEvents {
   constructor(scene, sim, effects) {
     this.sim = sim;
     this.effects = effects;
@@ -172,3 +173,6 @@ export class EventsView {
     }
   }
 }
+
+// One per village, made by the world view as villages appear.
+export const EventsView = perVillage(VillageEvents);
