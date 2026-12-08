@@ -47,7 +47,9 @@ function makeFigure(v) {
   const skin = SKIN[Math.floor(rng() * SKIN.length)];
   const hair0 = HAIR[Math.floor(rng() * HAIR.length)];
   const hair = v.elder ? 0xc8c4bc : hair0; // elders go grey
-  const tunic = v.female ? DRESSES[Math.floor(rng() * DRESSES.length)] : TUNICS[Math.floor(rng() * TUNICS.length)];
+  const tunic0 = v.female ? DRESSES[Math.floor(rng() * DRESSES.length)] : TUNICS[Math.floor(rng() * TUNICS.length)];
+  const tunic = v.dress ?? tunic0; // a visitor's own colour (events.js)
+  const long = v.female || v.robe; // a dress, or a monk's robe
   const hose = [0x4a3a2a, 0x3a3a3a, 0x5a4a3a, 0x6a5a4a][Math.floor(rng() * 4)];
   const P = MATS.plain;
   const root = new THREE.Group();
@@ -55,7 +57,10 @@ function makeFigure(v) {
   const body = geo((K) => {
     const on = (bone, fn) => { const n0 = K.parts.get(P)?.length || 0; fn(); for (const g of K.parts.get(P).slice(n0)) skinTo(g, BI[bone]); };
     on('pelvis', () => {
-      if (v.female) {
+      if (v.robe) {
+        K.cyl(P, 0.17, 0.34, 0.95, 8, 0, 0.82, 0, { color: tunic });
+        K.cyl(P, 0.2, 0.21, 0.05, 8, 0, 1.02, 0, { color: 0xd8c8a0 }); // rope belt
+      } else if (v.female) {
         K.cyl(P, 0.17, 0.34, 0.95, 8, 0, 0.82, 0, { color: tunic });
         K.box(P, 0.36, 0.3, 0.02, 0, 1.0, 0.19, { color: 0xe8e0d0, rx: -0.12 }); // apron
       } else {
@@ -64,7 +69,7 @@ function makeFigure(v) {
       }
     });
     on('chest', () => {
-      if (v.female) K.cyl(P, 0.16, 0.18, 0.35, 8, 0, 1.36, 0, { color: tunic });
+      if (long) K.cyl(P, 0.16, 0.18, 0.35, 8, 0, 1.36, 0, { color: tunic });
       else K.cyl(P, 0.18, 0.24, 0.62, 8, 0, 1.2, 0, { color: tunic });
     });
     on('head', () => {
@@ -73,7 +78,14 @@ function makeFigure(v) {
       K.ball(P, 0.025, 0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
       K.ball(P, 0.025, -0.05, 1.71, 0.12, { color: 0x202020, detail: 0 });
       const style = rng();
-      if (v.female) {
+      if (v.robe || v.hood) { // a monk's cowl, or a visitor's hood (the robber's dark one, Robin's green)
+        K.cone(P, 0.17, 0.32, 7, 0, 1.86, -0.03, { color: v.hood ?? tunic, rx: -0.35 });
+        K.cyl(P, 0.22, 0.26, 0.12, 8, 0, 1.5, 0, { color: v.hood ?? tunic });
+      } else if (v.kind === 'minstrel') {
+        K.cyl(P, 0.15, 0.14, 0.12, 8, 0, 1.84, 0, { color: 0x2a6a3a }); // cap with a feather
+        K.cone(P, 0.03, 0.4, 4, 0.1, 1.98, -0.12, { color: 0xf0e8d0, rz: -0.7 });
+        K.ball(P, 0.135, 0, 1.74, -0.02, { color: hair, detail: 1, sy: 0.9 });
+      } else if (v.female) {
         if (style < 0.5) K.ball(P, 0.145, 0, 1.74, -0.02, { color: 0xf0ece0, sy: 0.95, detail: 1 }); // headscarf
         else { K.ball(P, 0.14, 0, 1.75, -0.03, { color: hair, detail: 1 }); K.cyl(P, 0.04, 0.03, 0.4, 5, 0, 1.5, -0.14, { color: hair, rx: 0.2 }); }
       } else if (style < 0.35) {
@@ -87,7 +99,7 @@ function makeFigure(v) {
         if (rng() < 0.5) K.cone(P, 0.08, 0.14, 6, 0, 1.58, 0.09, { color: hair, rx: Math.PI }); // beard
       }
     });
-    const legC = v.female ? 0x5a4a3a : hose;
+    const legC = long ? 0x5a4a3a : hose;
     for (const [s, side] of [[-1, 'L'], [1, 'R']]) {
       // segments overlap slightly so bent joints show no gap
       on('thigh' + side, () => K.box(P, 0.12, 0.44, 0.12, s * 0.1, 0.64, 0, { color: legC }));
@@ -122,7 +134,7 @@ function makeFigure(v) {
 
 // ------------- tools and loads (shared geometry) -------------
 let TOOLS = null, LOADS = null;
-const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket']); // loads held in both hands at hip height
+const FRONT = new Set(['stone', 'ore', 'fish', 'meat', 'loaves', 'basket', 'lute', 'hen', 'bucket']); // loads held in both hands at hip height
 function initProps() {
   const P = MATS.plain;
   const g = (fn) => { const m = new THREE.Mesh(geo(fn), BODY); m.castShadow = true; return m; };
@@ -136,6 +148,7 @@ function initProps() {
     bow: () => g((K) => { K.cyl(P, 0.015, 0.02, 1.3, 5, 0, 0, 0.1, { color: 0x6a4a2a, rz: 0 }); K.cyl(P, 0.004, 0.004, 1.25, 3, 0.0, 0, 0.0, { color: 0xe0e0d0 }); }),
     rod: () => g((K) => { K.cyl(P, 0.012, 0.025, 2.4, 5, 0, 0.35, 1.1, { color: 0x8a6a4a, rx: Math.PI / 2 - 0.5 }); }),
     staff: () => g((K) => { K.cyl(P, 0.025, 0.03, 1.7, 5, 0, 0.3, 0.05, { color: 0x7a5a3a }); }),
+    torch: () => g((K) => { K.cyl(P, 0.025, 0.03, 0.8, 5, 0, 0.3, 0.05, { color: 0x6a4a2a }); K.cone(P, 0.08, 0.28, 5, 0, 0.82, 0.05, { color: 0xffa030 }); }),
   };
   LOADS = {
     log: () => g((K) => K.cyl(P, 0.16, 0.18, 2.2, 7, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0x8a6a4a })),
@@ -147,9 +160,17 @@ function initProps() {
     carcass: () => g((K) => { K.ball(P, 0.3, 0, 0.12, 0, { sx: 2.4, color: 0x8a5a3a, detail: 1 }); K.ball(P, 0.12, 0.75, 0.15, 0, { color: 0x7a4a2a, detail: 0 }); }),
     meat: () => g((K) => { K.box(P, 0.5, 0.06, 0.34, 0, -0.66, 0.36, { color: 0xa08060 }); for (let i = 0; i < 3; i++) K.ball(P, 0.1, -0.14 + i * 0.14, -0.58, 0.36, { sx: 1.4, color: i === 1 ? 0xe8d0c0 : 0xa83a32, detail: 0 }); }),
     loaves: () => g((K) => { K.cyl(P, 0.24, 0.18, 0.16, 8, 0, -0.66, 0.36, { color: 0x9a7a50 }); for (let i = 0; i < 3; i++) K.ball(P, 0.1, -0.12 + i * 0.12, -0.54, 0.36, { sz: 1.5, color: 0xc88a40, detail: 1 }); }),
+    hen: () => g((K) => { K.ball(P, 0.15, 0, -0.55, 0.38, { sz: 1.3, color: 0xa0582a, detail: 1 }); K.ball(P, 0.08, 0, -0.42, 0.52, { color: 0xa0582a, detail: 1 }); K.box(P, 0.03, 0.06, 0.07, 0, -0.33, 0.52, { color: 0xc02020 }); }), // clutched to the chest
     basket: () => g((K) => { K.cyl(P, 0.2, 0.15, 0.22, 8, 0, -0.64, 0.36, { color: 0xb09060 }); K.cyl(P, 0.012, 0.012, 0.42, 3, 0, -0.42, 0.36, { rz: Math.PI / 2, color: 0x8a6a4a }); K.ball(P, 0.09, 0.05, -0.52, 0.36, { color: 0xc88a40, detail: 0 }); K.ball(P, 0.08, -0.07, -0.52, 0.38, { color: 0xa83a32, detail: 0 }); }),
     hides: () => g((K) => K.cyl(P, 0.15, 0.15, 1.1, 7, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0x7a5236 })),
     cloth: () => g((K) => { K.cyl(P, 0.13, 0.13, 1.2, 8, 0, 0.12, 0, { rx: Math.PI / 2, ry: 0.2, color: 0xe8dcc0 }); K.cyl(P, 0.135, 0.135, 0.1, 8, 0, 0.12, 0.2, { rx: Math.PI / 2, ry: 0.2, color: 0x4a6a9a }); }),
+    lute: () => g((K) => {
+      K.ball(P, 0.19, 0.06, -0.5, 0.3, { sz: 0.45, color: 0xa86a32, detail: 1 });
+      K.ball(P, 0.04, 0.06, -0.5, 0.36, { color: 0x3a2414, detail: 0 }); // sound hole
+      K.box(P, 0.05, 0.5, 0.03, -0.16, -0.3, 0.3, { rz: 1.0, color: 0x6a4424 }); // neck
+      K.box(P, 0.07, 0.12, 0.04, -0.38, -0.15, 0.3, { rz: 1.4, color: 0x4a2c18 }); // pegbox
+    }),
+    bucket: () => g((K) => { K.cyl(P, 0.16, 0.12, 0.26, 8, 0, -0.66, 0.38, { color: 0x8a6a44 }); K.cyl(P, 0.165, 0.165, 0.03, 8, 0, -0.58, 0.38, { color: 0x404040 }); }),
     keg: () => g((K) => { K.cyl(P, 0.22, 0.19, 0.48, 9, 0, -0.05, -0.28, { color: 0xa07850 }); for (const y of [-0.2, 0.1]) K.cyl(P, 0.225, 0.225, 0.04, 9, 0, y, -0.28, { color: 0x404040 }); }),
   };
 }
@@ -306,7 +327,19 @@ function makeOx(s) {
   r.body.add(r.plough);
   return r;
 }
-const MAKE = { sheep: makeSheep, hen: makeHen, pig: makePig, cow: makeCow, horse: makeHorse, ox: makeOx };
+// Wolf (events.js): lean, grey-brown, long snout, pricked ears and a low brush of a tail.
+function makeWolf() {
+  const P = MATS.plain, fur = 0x6a6258, dark = 0x3a342e;
+  return animal(geo((K) => {
+    K.box(P, 0.32, 0.36, 1.0, 0, 0.66, 0, { color: fur });
+    K.box(P, 0.28, 0.3, 0.32, 0, 0.82, 0.6, { rx: -0.2, color: fur }); // head
+    K.box(P, 0.14, 0.13, 0.28, 0, 0.74, 0.86, { color: dark }); // snout
+    for (const x of [-0.08, 0.08]) K.cone(P, 0.05, 0.14, 4, x, 1.02, 0.56, { color: dark });
+    K.box(P, 0.1, 0.1, 0.55, 0, 0.6, -0.68, { rx: 0.6, color: dark }); // tail
+    for (const [x, z] of [[-0.1, 0.36], [0.1, 0.36], [-0.1, -0.36], [0.1, -0.36]]) K.box(P, 0.08, 0.5, 0.08, x, 0.25, z, { color: fur });
+  }));
+}
+const MAKE = { sheep: makeSheep, hen: makeHen, pig: makePig, cow: makeCow, horse: makeHorse, ox: makeOx, wolf: makeWolf };
 
 function makeBoat() {
   const K = new Kit();
@@ -561,6 +594,65 @@ export class VillagersView {
       case 'plow': // hands on the plough handles, leaning into the furrow
         T.al = T.ar = -0.5; T.el = T.er = -0.3; T.alz = 0.25; T.arz = -0.25; T.cx += 0.25; T.nx = 0.2;
         break;
+      case 'lookup': { // a comet: head back, now and then pointing up at it
+        T.nx = -0.75; T.cx = -0.08;
+        if (hash(Math.floor(t / 3.1 + f.seed)) > 0.55) { T.ar = -2.5; T.arz = 0.15; T.er = -0.1; }
+        break;
+      }
+      case 'pull': { // heaving on the turnip: leaning back, arms out front, tugging in time
+        const c = Math.sin(t * 3);
+        T.cx = -0.4 + 0.1 * c; T.nx = 0.2;
+        T.al = T.ar = -1.35 + 0.1 * c; T.el = T.er = -0.15; T.alz = 0.12; T.arz = -0.12;
+        T.tl = -0.5; T.kl = 0.45; T.tr = 0.35; T.kr = 0.25 + 0.1 * c; T.tlz = -0.1; T.trz = 0.1;
+        break;
+      }
+      case 'pray': // kneeling, palms together, head bowed
+        T.tl = -1.4; T.kl = 1.5; T.tr = 0.05; T.kr = 1.55; T.fr = 1.0;
+        T.al = T.ar = -0.85; T.alz = 0.35; T.arz = -0.35; T.el = T.er = -1.7;
+        T.cx = 0.1; T.nx = 0.45; T.br *= 0.3;
+        break;
+      case 'bless': { // a monk raises his hand over the field
+        const c = Math.sin(t * 1.5);
+        T.ar = -2.5 + 0.25 * c; T.arz = 0.2 * c; T.er = -0.2;
+        T.al = -0.6; T.el = -1.3; T.alz = 0.15; T.nx = -0.1;
+        break;
+      }
+      case 'lute': { // strumming at the hip, the other hand on the neck, swaying to the tune
+        const c = Math.sin(t * 11);
+        T.ar = -0.45 + 0.12 * c; T.er = -0.9; T.arz = -0.35;
+        T.al = -1.1; T.alz = 0.55; T.el = -1.3;
+        T.cy = 0.12 * Math.sin(t * 2); T.nx = 0.1 * Math.sin(t * 4); T.ny = 0.2 * Math.sin(t * 0.9);
+        T.kl = 0.05 + 0.12 * Math.max(0, Math.sin(t * 4)); // tapping a foot
+        break;
+      }
+      case 'swim': { // only head and shoulders above the water (ride() sinks the figure)
+        const c = Math.sin(t * 4);
+        T.al = -2.4 + 0.8 * c; T.ar = -2.4 - 0.8 * c; T.alz = -0.4; T.arz = 0.4; T.el = T.er = -0.3;
+        T.tl = 0.3 * Math.sin(t * 6); T.tr = -T.tl; T.cx = 0.35;
+        break;
+      }
+      case 'fall': // a dive that missed: flat out (ride() tips the whole figure forward), arms reaching ahead
+        T.al = T.ar = -2.9; T.alz = 0.15; T.arz = -0.15; T.el = T.er = -0.1; T.nx = -0.7; T.tl = T.tr = 0.15; T.kl = T.kr = 0.3; T.cx = 0;
+        break;
+      case 'pass': { // a bucket line: swinging the bucket on to the next one, turning from side to side
+        const c = Math.sin(t * 4);
+        T.al = T.ar = -0.9 + 0.25 * c; T.alz = 0.25; T.arz = -0.25; T.el = T.er = -0.6;
+        T.cy = 0.6 * c; T.cx = 0.15; T.kl = T.kr = 0.2;
+        break;
+      }
+      case 'throw': { // a handful of mud: wound back over the shoulder, then flung forward
+        const c = Math.sin(t * 7);
+        T.ar = -2.1 + 1.0 * c; T.er = -0.7 + 0.5 * c; T.arz = 0.15;
+        T.al = -0.5; T.el = -0.5; T.cy = -0.35 * c; T.cx = 0.08 + 0.12 * c; T.kl = 0.25;
+        break;
+      }
+      case 'stocks': { // locked in the pillory: bent at the waist, head and hands through the board
+        const c = Math.sin(t * 0.8);
+        T.cx = 1.2; T.nx = -0.55 + 0.08 * c; T.ny = 0.25 * Math.sin(t * 0.37);
+        T.al = T.ar = -0.4; T.alz = -1.3; T.arz = 1.3; T.el = T.er = -0.3;
+        T.kl = T.kr = 0.2; T.tl = T.tr = -0.1; T.hy = 0;
+        break;
+      }
       case 'wave':
         T.ar = -2.8; T.arz = -0.3 + Math.sin(t * 9) * 0.35; T.er = -0.35 + 0.25 * Math.sin(t * 9 + 0.6);
         T.cr += 0.06; T.px -= 0.03; T.ny = 0.15; T.cx -= 0.04;
@@ -594,13 +686,15 @@ export class VillagersView {
       p.y += 2.4 - SWING_ROPE * Math.cos(a) + 0.03 - sit;
     } else if (v.anim === 'seesaw') p.y += 0.49 - SEESAW_ARM * Math.sin(seesawTilt(this.sim.t)) - sit;
     else if (v.mount?.out === 'ride') p.y += SADDLE - sit; // on horseback: the horse is drawn under the rider
+    else if (v.anim === 'swim') p.y = -1.3 * scale; // head and shoulders above the water (surface at y 0)
+    else if (v.anim === 'fall') p.y += 0.15 * scale;
   }
 
   update(dt, camera) {
     const sim = this.sim;
     this.camPos.copy(camera.position);
     const seen = new Set();
-    for (const v of sim.villagers) {
+    for (const v of sim.villagers.concat(sim.visitors, sim.pillory ? [sim.pillory.p] : [])) { // visitors (events.js) and a robber in the stocks are drawn like villagers
       seen.add(v.id);
       let f = this.figs.get(v.id);
       if (f && f.elder !== !!v.elder) { this.dropFigure(f); f = null; } // grown old: grey and stooped
@@ -622,7 +716,7 @@ export class VillagersView {
       f.last[0] = v.x; f.last[1] = v.z;
       const moving = moved > 0.002 && !v.inBoat;
       const speed = dt > 0 ? moved / dt : 0;
-      f.root.rotation.y = v.heading;
+      f.root.rotation.set(v.anim === 'fall' ? 1.4 : 0, v.heading, 0, 'YXZ'); // a dive tips the figure on its face
       this.setProp(f, 'tool', v.tool || (v.task && v.task.tool && v.anim !== 'walk' ? v.task.tool : null));
       this.setProp(f, 'load', v.load);
       this.animate(f, v, dt, moving, Math.min(3, speed / 2.2));
@@ -649,7 +743,7 @@ export class VillagersView {
       }
     }
     const flock = new Set();
-    for (const s of sim.livestock) {
+    for (const s of sim.event?.beasts ? sim.livestock.concat(sim.event.beasts) : sim.livestock) { // + a wolf, a visitor's horse (events.js)
       flock.add(s.id);
       let r = this.stock.get(s.id);
       if (r && r.young !== s.young) { this.scene.remove(r.root); r.root.traverse((o) => o.geometry?.dispose()); r = null; } // grown up: redrawn full size

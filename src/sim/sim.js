@@ -11,6 +11,7 @@ import {
 import { updateVillager, abortTask } from './villagers.js';
 import { initAnimals, updateAnimals, spawnStock } from './animals.js';
 import { FamilyLife } from './family.js';
+import { EventLife } from './events.js';
 
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
@@ -71,6 +72,7 @@ export class Sim {
     this.usedNames = new Set();
     this.setupCamp();
     initAnimals(this);
+    this.initEvents();
     this.addLog(`Year ${START_YEAR}. Two settlers make camp by the water.`, true);
   }
 
@@ -261,6 +263,7 @@ export class Sim {
   onComplete(b) {
     b.doneT = this.t;
     b.crew.clear();
+    if (b.fire && this.fireMended(b)) return; // repaired after a fire (events.js): nothing new comes with it
     if (b.owners) this.familyComplete(b);
     else this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, b.type !== 'house');
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
@@ -901,6 +904,7 @@ export class Sim {
     for (const b of this.buildings) if (b.active > 0) b.active -= dt;
     for (const v of this.villagers) { v.age += dt / YEAR; updateVillager(this, v, dt); }
     updateAnimals(this, dt);
+    this.updateEvent(dt);
   }
 
   updateCenter() {
@@ -918,10 +922,11 @@ export class Sim {
       felledTrees: this.felledTrees,
       roadCells: this.roads.count(),
       resources: { ...this.res },
+      event: this.event ? { kind: this.event.kind, phase: this.event.phase } : null,
     };
   }
 }
 
-Object.assign(Sim.prototype, FamilyLife);
+Object.assign(Sim.prototype, FamilyLife, EventLife);
 
 export { abortTask, ROAD_WEAR };

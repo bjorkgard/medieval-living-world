@@ -12,7 +12,8 @@ const VERT = /* glsl */ `
 `;
 const FRAG = /* glsl */ `
   uniform vec3 uTop, uHor, uSunDir, uMoonDir, uSunCol;
-  uniform float uNight, uCloud, uTime, uSunVis;
+  uniform float uNight, uCloud, uTime, uSunVis, uComet;
+  uniform vec3 uCometHead, uCometTail;
   varying vec3 vDir;
   float sHash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
   float sHash2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -40,6 +41,14 @@ const FRAG = /* glsl */ `
     float tw = 0.6 + 0.4 * sin(uTime * (2.0 + h * 5.0) + h * 40.0);
     float star = step(0.9975, h) * smoothstep(0.45, 0.1, length(fract(sp) - 0.5)) * tw;
     col += vec3(0.9, 0.92, 1.0) * star * uNight * (1.0 - uCloud) * smoothstep(0.02, 0.25, y) * 1.4;
+    // comet (sim event): a bright head and a tail fanning out behind it
+    if (uComet > 0.0) {
+      vec3 ab = uCometTail - uCometHead;
+      float ct = clamp(dot(d - uCometHead, ab) / dot(ab, ab), 0.0, 1.0);
+      float cd = length(d - uCometHead - ab * ct), w = 0.002 + 0.016 * ct;
+      float glow = exp(-cd * cd / (w * w)) * (1.0 - ct) * (1.0 - ct) * 1.3 + smoothstep(0.99985, 0.99999, dot(d, uCometHead)) * 3.0;
+      col += vec3(0.75, 0.9, 1.0) * glow * uComet * (1.0 - uCloud * 0.7);
+    }
     // clouds on a virtual plane
     if (y > 0.0) {
       vec2 cp = d.xz / (y + 0.12) * 1.6;
@@ -75,6 +84,7 @@ export class SkyView {
       uTop: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3() },
       uMoonDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Color() }, uNight: { value: 0 }, uCloud: { value: 0 },
       uTime: { value: 0 }, uSunVis: { value: 1 },
+      uComet: { value: 0 }, uCometHead: { value: new THREE.Vector3(0, 1, 0) }, uCometTail: { value: new THREE.Vector3(0, 1, 0) },
     };
     const dome = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false, fog: false,
@@ -106,8 +116,8 @@ export class SkyView {
     this.night = 0;
   }
 
-  // dayFrac 0 = midnight; seasonPos continuous 0..4
-  update(dayFrac, seasonPos, weather, target, time) {
+  // dayFrac 0 = midnight; seasonPos continuous 0..4; comet: the running comet event (sim events.js) or null
+  update(dayFrac, seasonPos, weather, target, time, comet = null) {
     const elevMax = [0.78, 0.95, 0.66, 0.45];
     const si = Math.floor(seasonPos) % 4, sf = seasonPos % 1;
     const em = lerp(elevMax[si], elevMax[(si + 1) % 4], sf);
@@ -142,6 +152,14 @@ export class SkyView {
     u.uCloud.value = cloud;
     u.uTime.value = time;
     u.uSunVis.value = smoothstep(-0.06, 0.02, e);
+    // low over the horizon in its azimuth (sky), climbing slowly across the night; fades in at dusk and out by dawn
+    const cp = comet ? comet.t / comet.len : 0;
+    u.uComet.value = comet ? smoothstep(0, 0.08, cp) * smoothstep(1, 0.85, cp) * night : 0;
+    if (comet) {
+      const a = comet.sky + (cp - 0.5) * 0.5, el = 0.08 + cp * 0.1;
+      u.uCometHead.value.set(Math.sin(a) * Math.cos(el), Math.sin(el), Math.cos(a) * Math.cos(el));
+      u.uCometTail.value.set(Math.sin(a + 0.35), 0.9, Math.cos(a + 0.35)).normalize().multiplyScalar(0.22).add(u.uCometHead.value).normalize();
+    }
 
     // main light: sun by day, moon by night
     const useSun = e > -0.03;

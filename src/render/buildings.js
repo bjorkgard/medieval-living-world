@@ -7,6 +7,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 const _v = new THREE.Vector3();
 const ANIMATED = ['sign', 'sails', 'wheel', 'flag', 'swing', 'seesaw', 'bees']; // model parts that move on their own, shown once complete
 const riding = (sim, anim) => sim.villagers.some((v) => v.anim === anim && v.visible);
+let CHAR = null; // a burnt ruin's blackened timber and stone
+const charMat = () => (CHAR ||= new THREE.MeshStandardMaterial({ color: 0x1e1915, roughness: 1 }));
 
 export class BuildingsView {
   constructor(scene, sim, effects, vegetation) {
@@ -197,6 +199,7 @@ export class BuildingsView {
       view.stage = st;
       return;
     }
+    if (b.fire === 'ruin') { this.charred(view, st); return; }
     const g = view.m.groups;
     if (view.merged) return;
     g[0].visible = st <= 1;
@@ -210,6 +213,19 @@ export class BuildingsView {
       for (const p of view.world.sparks) this.effects.addSparks(p, b);
       for (const p of view.world.lights) this.effects.addLight(p, b.model === 'smithy' ? 0xff6a20 : 0xffb060, b.model === 'smithy' ? 'forge' : 'lantern', b);
     }
+    view.stage = st;
+  }
+
+  // A burnt-out ruin (sim events.js fire): blackened foundation, frame and walls, no roof, until it is rebuilt (the sim
+  // bumps b.rev then, so the view is made anew); the scaffold props show once the rebuild is under way.
+  charred(view, st) {
+    const g = view.m.groups;
+    g.forEach((grp, i) => { grp.visible = (i >= 1 && i <= 3) || (i === 6 && st > 0); });
+    if (!view.charred) {
+      view.charred = true;
+      for (let i = 1; i <= 3; i++) g[i].traverse((o) => { if (o.isMesh) o.material = charMat(); });
+    }
+    for (const k of ANIMATED) if (view.m[k]) view.m[k].visible = false;
     view.stage = st;
   }
 
