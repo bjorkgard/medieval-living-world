@@ -1099,6 +1099,31 @@ function byre(b, rng) {
   return { K };
 }
 
+// Stable and paddock: a fenced paddock with a plank stable of three stalls in the back corner, a hitching rail,
+// a trough and hay.
+function stable(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d;
+  stakes(K[0], w, d);
+  fence(K[2], K[3], w, d, 1.4, [0.55, 1.1]);
+  const sw = 6, sd = 3.4, H = 2.4, sx = -w / 2 + sw / 2 + 0.4, sz = -d / 2 + sd / 2 + 0.4;
+  K[1].box(MATS.stone, sw + 0.2, 0.3, sd + 0.2, sx, 0.1, sz, { color: 0xb8b0a0, ts: 1.5 });
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) K[2].box(MATS.timber, 0.2, H, 0.2, sx + x * sw / 2, 0.25 + H / 2, sz + z * sd / 2, { color: 0x5a4030, ts: 1 });
+  K[3].box(MATS.planks, sw, H, 0.1, sx, 0.25 + H / 2, sz - sd / 2, { color: 0x7a5a40, ts: 1.5 });
+  for (const s of [-1, 1]) K[3].box(MATS.planks, 0.1, H, sd, sx + s * sw / 2, 0.25 + H / 2, sz, { color: 0x7a5a40, ts: 1.5 });
+  // stall partitions and half doors along the open front
+  for (const i of [-1, 1]) K[3].box(MATS.planks, 0.08, 1.3, sd - 0.2, sx + i * sw / 6, 0.25 + 0.65, sz, { color: 0x8a6448, ts: 1 });
+  for (const i of [-1, 0, 1]) K[3].box(MATS.planks, sw / 3 - 0.3, 1.1, 0.08, sx + i * sw / 3, 0.25 + 0.55, sz + sd / 2, { color: 0x8a6448, ts: 1 });
+  K[4].roof(MATS.thatch, sw + 0.8, sd + 1.0, 1.3, 0.35, sx, 0.25 + H - 0.3, sz, { ts: 2.2 });
+  // hitching rail by the gate, trough along the side fence, hay by the stable
+  for (const x of [1.6, 3.6]) K[5].cyl(MATS.timber, 0.07, 0.08, 1.0, 5, x, 0.5, d / 2 - 0.8, { color: 0x8a6a4a });
+  K[5].cyl(MATS.timber, 0.05, 0.05, 2.2, 5, 2.6, 0.95, d / 2 - 0.8, { rz: Math.PI / 2, color: 0x9a7a5a });
+  trough(K[5], w / 2 - 1.0, 0, 2.2, Math.PI / 2);
+  for (let i = 0; i < 2; i++) K[5].cyl(MATS.thatch, 0.55, 0.55, 0.9, 10, sx + sw / 2 + 0.9, 0.55, -d / 2 + 1.0 + i * 1.2, { color: 0xd8c070, ts: 1 });
+  void rng;
+  return { K };
+}
+
 // Beehives: coiled straw skeps with straw caps on a bench, flowers in front; bees fly while complete (buildings.js).
 export const HIVE_SKEPS = [-1.5, 0, 1.5]; // skep positions along x, where the bees circle
 function hives(b, rng) {
@@ -1123,7 +1148,7 @@ function hives(b, rng) {
   return { K, bees };
 }
 
-const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery, coop, sty, byre, hives };
+const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery, coop, sty, byre, hives, stable };
 
 export function buildModel(b, sim) {
   const rng = mulberry32(Math.floor(b.variant * 1e9) + b.id);

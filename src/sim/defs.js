@@ -45,6 +45,7 @@ export const DEFS = {
   hives: { label: 'Beehives', w: 5, d: 2.5, stages: [[], S(0, 0, 1), [], S(0, 0, 1)], work: 1.5, site: 'open', near: 'farm', minPop: 12, prio: 6, max: 1, needs: 'farm' },
   tavern: { label: 'Tavern', w: 11, d: 8, cap: 2, stages: [S(3), S(0, 4), S(0, 4), S(0, 3)], work: 5, site: 'road', minPop: 15, prio: 6, max: 1 },
   farm2: { label: 'Farm and barn', model: 'farm', w: 10, d: 7, stages: [S(2), S(0, 3), S(0, 2), S(0, 2)], work: 4, site: 'open', minPop: 17, prio: 6, max: 1 },
+  stable: { label: 'Stable and paddock', w: 14, d: 10, stages: [[], S(0, 0, 2), S(0, 0, 3), S(0, 0, 2)], work: 2, site: 'open', minPop: 18, prio: 6, max: 1, walk: true },
   market: { label: 'Market', w: 16, d: 16, stages: [S(4), S(0, 2), S(0, 2), S(0, 2)], work: 4, site: 'center', minPop: 19, prio: 6, max: 1, walk: true },
   pen2: { label: 'Sheep pen', model: 'pen', w: 12, d: 9, stages: [[], S(0, 0, 2), S(0, 0, 2), []], work: 2, site: 'open', minPop: 21, prio: 4, max: 1, walk: true },
   palisade: { label: 'Palisade', ring: true, stages: [[], S(0, 0, 6), S(0, 0, 6), S(0, 0, 4)], work: 6, minPop: 24, prio: 5, max: 1 },
@@ -73,14 +74,21 @@ export const BATCH = 4; // meat a butcher cuts or grain a baker bakes per task
 
 // Livestock by enclosure model: starting herd, spring breeding (chance per day, young per birth, cap), wander speed,
 // and the butcher's keep number (he slaughters only above it; 0 = never) with the meat, hides and cut name it yields.
+// Horses are ridden (villagers.js), never slaughtered; foals (young) stay in the paddock.
 export const HERDS = {
   pen: { kind: 'sheep', start: 5, p: 0.5, litter: 1, cap: 8, speed: 0.6, keep: 6, meat: 5, hides: 1, cut: 'mutton' },
   coop: { kind: 'hen', start: 6, p: 0.5, litter: 1, cap: 10, speed: 0.8, keep: 0 },
   sty: { kind: 'pig', start: 3, p: 0.7, litter: 2, cap: 10, speed: 0.5, keep: 4, meat: 6, hides: 0, cut: 'pork' },
   byre: { kind: 'cow', start: 3, p: 0.35, litter: 1, cap: 6, speed: 0.4, keep: 4, meat: 9, hides: 2, cut: 'beef' },
+  stable: { kind: 'horse', start: 3, p: 0.35, litter: 1, cap: 4, speed: 0.7, keep: 0 },
 };
-// What the herder takes once a day: product and amount per animal (hives: per day for the whole row; none in winter).
-export const YIELD = { coop: ['eggs', 0.8], byre: ['milk', 2.5], hives: ['honey', 5] };
+export const OXEN = 2; // draught oxen kept at the byre once farm and byre both stand; not part of the milk herd
+// What the herder takes once a day: product and amount, per animal (perHead) or for the whole building (none in winter).
+export const YIELD = {
+  coop: { prod: 'eggs', n: 0.8, perHead: true },
+  byre: { prod: 'milk', n: 2.5, perHead: true },
+  hives: { prod: 'honey', n: 5, perHead: false },
+};
 
 export const HOME_TYPES = new Set(['tent', 'house', 'tavern', 'family']);
 export const MILESTONES = Object.entries(DEFS).filter(([, d]) => d.minPop).map(([type, d]) => ({ type, ...d }));

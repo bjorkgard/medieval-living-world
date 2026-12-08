@@ -129,7 +129,7 @@ const GOODS = ['meat', 'grain', 'hides', 'leather', 'wool', 'cloth', 'ale', 'hon
 const LIVESTOCK = { coop: 'hen', sty: 'pig', byre: 'cow' };
 // An animal is inside its enclosure when its local coordinates fall within the footprint.
 function inside(sim, a) {
-  const b = sim.byId(a.pen);
+  const b = sim.byId(a.yard);
   if (!b) return false;
   const c = Math.cos(b.rot), s = Math.sin(b.rot), dx = a.x - b.x, dz = a.z - b.z;
   return Math.abs(dx * c - dz * s) <= b.w / 2 && Math.abs(dx * s + dz * c) <= b.d / 2;
@@ -142,8 +142,8 @@ const tradeRuns = new Map();
 function tradeRun(seed) {
   if (tradeRuns.has(seed)) return tradeRuns.get(seed);
   const sim = createSimulation(seed);
-  const r = { sim, stockTicks: { butcher: 0, bakery: 0 }, made: { leather: 0, cloth: 0, ale: 0 }, slaughtered: 0, penEmpty: false, max: {}, popAt9000: 0, kinds: new Set(), outside: [] };
-  const penSheep = new Map();
+  const r = { sim, stockTicks: { butcher: 0, bakery: 0 }, made: { leather: 0, cloth: 0, ale: 0 }, slaughtered: 0, herdEmpty: false, max: {}, popAt9000: 0, kinds: new Set(), outside: [], rides: { leisure: new Set(), work: new Set() }, oxPlow: 0, horseCount: [] };
+  const herdPrev = new Map();
   const waiting = new Map(); // building id -> seconds a stage waited on leather/cloth
   const dt = 0.1;
   for (let i = 1; i <= TRADE_SECONDS / dt; i++) {
@@ -154,11 +154,16 @@ function tradeRun(seed) {
     for (const k of GOODS) r.max[k] = Math.max(r.max[k] ?? 0, sim.res[k]);
     for (const k of Object.keys(r.stockTicks)) if (sim.complete(k)?.stock > 0) r.stockTicks[k]++;
     for (const pen of sim.completeAll('pen')) {
-      const prev = penSheep.get(pen.id);
-      if (prev !== undefined && pen.herd < prev) { r.slaughtered++; if (pen.herd <= 0) r.penEmpty = true; }
-      penSheep.set(pen.id, pen.herd);
+      const prev = herdPrev.get(pen.id);
+      if (prev !== undefined && pen.herd < prev) { r.slaughtered++; if (pen.herd <= 0) r.herdEmpty = true; }
+      herdPrev.set(pen.id, pen.herd);
     }
-    if (i % 50 === 0) for (const a of sim.livestock) { r.kinds.add(a.kind); if (!inside(sim, a)) r.outside.push(`${a.kind} ${a.id} at t=${sim.t.toFixed(0)}`); }
+    // horses and oxen out on a ride, tethered or at the plough are the only animals allowed outside
+    if (i % 50 === 0) for (const a of sim.livestock) { r.kinds.add(a.kind); if (!a.out && !inside(sim, a)) r.outside.push(`${a.kind} ${a.id} at t=${sim.t.toFixed(0)}`); }
+    for (const v of sim.villagers) if (v.task?.ride && v.mount?.out === 'ride') r.rides[v.task.ride].add(v.task);
+    if (sim.livestock.some((a) => a.kind === 'ox' && a.out === 'plow')) r.oxPlow++;
+    const stable = sim.complete('stable');
+    if (stable && i % 50 === 0) { const c = horseCount(sim, stable); if (c.paddock + c.ride + c.tether !== stable.herd) r.horseCount.push(JSON.stringify(c)); }
     for (const b of sim.buildings) {
       if (b.stage >= 5) { waiting.delete(b.id); continue; }
       const wants = sim.stageNeeds(b).some(([res, n]) => (res === 'leather' || res === 'cloth') && (b.delivered[res] || 0) < n);
@@ -200,9 +205,9 @@ for (const seed of TRADE_SEEDS) {
   });
 
   test(`trades seed ${seed}: the butcher slaughters sheep but never empties a pen`, () => {
-    const { slaughtered, penEmpty } = tradeRun(seed);
+    const { slaughtered, herdEmpty } = tradeRun(seed);
     assert.ok(slaughtered > 0, 'a sheep was slaughtered');
-    assert.ok(!penEmpty, 'pens never emptied');
+    assert.ok(!herdEmpty, 'pens never emptied');
   });
 
   test(`trades seed ${seed}: leather, cloth and ale are produced`, () => {
@@ -240,11 +245,38 @@ for (const seed of TRADE_SEEDS) {
     for (const k of ['eggs', 'milk', 'honey', 'pork', 'beef', 'hides']) assert.ok(sim.made[k] > 0, `${k} made: ${JSON.stringify(sim.made)}`);
   });
 
+  test(`horses seed ${seed}: the stable is built, horses spawn and stay in the paddock unless ridden`, () => {
+    const { sim, kinds, outside, horseCount: bad } = tradeRun(seed);
+    const stable = sim.complete('stable');
+    assert.ok(stable, 'stable built');
+    assert.ok(kinds.has('horse'), `horses seen, got ${[...kinds]}`);
+    assert.ok(stable.herd >= HERDS.stable.start && stable.herd <= HERDS.stable.cap, `herd ${stable.herd}`);
+    assert.deepEqual(outside.slice(0, 5), [], 'animals outside their enclosure');
+    assert.deepEqual(bad.slice(0, 5), [], 'paddock + ridden + tethered != herd');
+  });
+
+  test(`horses seed ${seed}: villagers take leisure rides`, () => {
+    const { rides } = tradeRun(seed);
+    assert.ok(rides.leisure.size > 0, `leisure rides ${rides.leisure.size}`);
+  });
+
+  test(`oxen seed ${seed}: two oxen stand at the byre and pull the plough`, () => {
+    const { sim, oxPlow } = tradeRun(seed);
+    assert.equal(sim.livestock.filter((a) => a.kind === 'ox').length, 2, 'two oxen');
+    assert.ok(oxPlow > 0, 'an ox pulled the plough');
+  });
+
   test(`trades seed ${seed}: trade goods stay bounded`, () => {
     const { max } = tradeRun(seed);
     for (const k of GOODS) assert.ok(max[k] <= TRADE_CAP, `${k} peaked at ${max[k].toFixed(1)}`);
   });
 }
+
+// A work ride only pays where the stable lies on the way out (seed 1's stable sits away from its woods), so across both seeds.
+test('horses: workers ride to distant work in a long game', () => {
+  const work = TRADE_SEEDS.map((seed) => tradeRun(seed).rides.work.size);
+  assert.ok(work.some((n) => n > 0), `work rides per seed ${work}`);
+});
 
 test('trades: the smith keeps his place in a big village with every trade', () => {
   const sim = createSimulation(3);
@@ -352,22 +384,40 @@ test('trades: an aborted purchase never pushes shop stock above SHOP_CAP', () =>
   assert.equal(sim.res.food, food + booked, 'the rest goes to the food store');
 });
 
-test('livestock: honey goes into the food store without a brewery, and the brewer brews it into ale with one', () => {
+function honeyRun() {
   const { sim, v } = lone(7, 'herder');
   const p = sim.findPlot('hives');
   const hives = sim.addBuilding('hives', p.x, p.z, p.rot, 5);
   [v.x, v.z] = sim.doorOf(hives);
+  return { sim, v, hives };
+}
+
+test('livestock: without a brewery honey goes into the food store', () => {
+  const { sim, v } = honeyRun();
   const food = sim.res.food;
   for (let i = 0; i < 2000 && !sim.made.honey; i++) updateVillager(sim, v, 0.1);
   assert.ok(sim.made.honey > 0, 'honey taken');
   assert.equal(sim.res.food, food + sim.made.honey, 'all of it went into the food store');
   assert.equal(sim.res.honey, 0);
+});
+
+test('livestock: the brewer brews honey into ale before grain', () => {
+  const { sim, v } = lone(7, 'brewer');
   const q = sim.findPlot('brewery');
   sim.addBuilding('brewery', q.x, q.z, q.rot, 5);
-  Object.assign(sim.res, { honey: 3, grain: 0, ale: 0 });
-  v.job = 'brewer'; abortTask(sim, v);
+  Object.assign(sim.res, { honey: 3, grain: 3, ale: 0 });
   for (let i = 0; i < 4000 && !sim.res.ale; i++) updateVillager(sim, v, 0.1);
-  assert.ok(sim.res.ale > 0 && sim.res.honey < 3, `ale ${sim.res.ale} from honey ${sim.res.honey}`);
+  assert.ok(sim.res.ale > 0 && sim.res.honey < 3 && sim.res.grain === 3, `ale ${sim.res.ale} from honey ${sim.res.honey}, grain ${sim.res.grain}`);
+});
+
+test('livestock: honey booked in autumn but taken in winter pays nothing', () => {
+  const { sim, v, hives } = honeyRun();
+  sim.t = SEASON * 3 - DAY * 0.4; // afternoon of the last autumn day: the herder books the hives
+  updateVillager(sim, v, 0.1);
+  assert.equal(hives.yieldDay, sim.dayIndex(), 'hives booked in autumn');
+  sim.t = SEASON * 3 + DAY * 0.5; // winter by the time he is there
+  for (let i = 0; i < 2000 && v.task; i++) updateVillager(sim, v, 0.1);
+  assert.ok(!sim.made.honey, `no honey in winter, got ${sim.made.honey}`);
 });
 
 test('livestock: the butcher takes a cow above the keep number for beef and hides, never below it', () => {
@@ -377,7 +427,7 @@ test('livestock: the butcher takes a cow above the keep number for beef and hide
   const p = sim.findPlot('byre');
   const byre = sim.addBuilding('byre', p.x, p.z, p.rot, 4);
   sim.addWork(byre, 1e9); // completes and brings the starting herd
-  assert.equal(sim.livestock.filter((a) => a.pen === byre.id && a.kind === 'cow').length, HERDS.byre.start, 'cows spawned');
+  assert.equal(sim.livestock.filter((a) => a.yard === byre.id && a.kind === 'cow').length, HERDS.byre.start, 'cows spawned');
   const keep = HERDS.byre.keep;
   spawnStock(sim, byre, keep - byre.herd);
   for (let i = 0; i < 3000; i++) updateVillager(sim, v, 0.1);
@@ -387,6 +437,167 @@ test('livestock: the butcher takes a cow above the keep number for beef and hide
   for (let i = 0; i < 6000 && byre.herd > keep; i++) updateVillager(sim, v, 0.1);
   assert.equal(byre.herd, keep, 'cows above the keep number slaughtered');
   assert.ok(sim.made.beef >= 9 && sim.made.hides >= 2, JSON.stringify(sim.made));
+});
+
+// ---------------------------------------------------------------- horses and oxen
+// Where a yard's horses are: grazing in the paddock, under a rider, or tethered at a work spot.
+function horseCount(sim, stable) {
+  const c = { paddock: 0, ride: 0, tether: 0 };
+  for (const a of sim.livestock) if (a.yard === stable.id) c[a.out || 'paddock']++;
+  return c;
+}
+// A complete enclosure, built through its last stage so its animals arrive as in a game.
+function finish(sim, type) {
+  const p = sim.findPlot(type);
+  const b = sim.addBuilding(type, p.x, p.z, p.rot, 4);
+  if (b.model === 'farm') sim.planFields(b);
+  sim.addWork(b, 1e9);
+  return b;
+}
+// A lone hunter (deer are 70+ m out) with a stable near the camp; ticks until `until` or the task ends.
+function riderRun(until = () => false) {
+  const { sim, v } = lone(7, 'hunter');
+  const stable = finish(sim, 'stable');
+  const horses = sim.livestock.filter((a) => a.yard === stable.id);
+  const seen = { tether: false, step: 0, counts: [] };
+  for (let i = 0; i < 20000; i++) {
+    const [x, z] = [v.x, v.z];
+    updateVillager(sim, v, 0.1);
+    if (v.mount?.out === 'ride') seen.step = Math.max(seen.step, Math.hypot(v.x - x, v.z - z) / 0.1 / v.speed);
+    if (v.mount?.out === 'tether') seen.tether = true;
+    const c = horseCount(sim, stable);
+    if (c.paddock + c.ride + c.tether !== stable.herd) seen.counts.push(JSON.stringify(c));
+    if (until(v) || (i > 10 && !v.task)) break;
+  }
+  return { sim, v, stable, horses, seen };
+}
+const atHome = (sim, horses) => horses.every((h) => !h.out && !h.rider && inside(sim, h));
+
+test('horses: the stable completes with its starting horses grazing in the paddock', () => {
+  const { sim } = lone(7, 'none');
+  const stable = finish(sim, 'stable');
+  const horses = sim.livestock.filter((a) => a.kind === 'horse');
+  assert.equal(horses.length, HERDS.stable.start);
+  assert.equal(stable.herd, HERDS.stable.start);
+  for (let i = 0; i < 600; i++) sim.update(0.1);
+  assert.ok(atHome(sim, horses), 'horses stay in the paddock');
+  assert.equal(HERDS.stable.keep, 0, 'horses are never slaughtered');
+});
+
+test('horses: a far hunter rides out faster, tethers the horse at the spot and brings it back', () => {
+  const { sim, v, horses, seen } = riderRun();
+  assert.equal(v.task, null, 'task finished');
+  assert.ok(seen.step > 1.5, `rode faster than walking: ${seen.step.toFixed(2)}x`);
+  assert.ok(seen.tether, 'horse tethered while hunting');
+  assert.deepEqual(seen.counts.slice(0, 3), [], 'paddock + ridden + tethered = herd');
+  assert.ok(atHome(sim, horses), 'horse back in the paddock');
+  assert.equal(v.mount, null);
+});
+
+test('horses: aborting a ride while riding or while tethered returns the horse', () => {
+  for (const state of ['ride', 'tether']) {
+    const { sim, v, horses, stable, seen } = riderRun((x) => x.mount?.out === state);
+    assert.equal(v.mount?.out, state, `got to ${state}`);
+    abortTask(sim, v);
+    const c = horseCount(sim, stable);
+    assert.equal(c.paddock, stable.herd, `${state}: all horses in the paddock ${JSON.stringify(c)}`);
+    assert.ok(atHome(sim, horses), `${state}: horse back inside and free`);
+    assert.deepEqual(seen.counts.slice(0, 3), []);
+    assert.equal(v.mount, null);
+  }
+});
+
+test('horses: with every horse taken the hunter walks instead of waiting', () => {
+  const { sim, v } = lone(7, 'hunter');
+  finish(sim, 'stable');
+  for (const h of sim.livestock) h.rider = -1; // all booked by others
+  let aimed = false;
+  for (let i = 0; i < 20000 && !aimed; i++) { updateVillager(sim, v, 0.1); aimed = v.anim === 'aim'; assert.ok(!v.mount, 'no horse taken'); }
+  assert.ok(aimed, 'the hunter reached the deer on foot');
+});
+
+test('horses: an adult takes a leisure ride round the village in the afternoon and returns the horse', () => {
+  const { sim, v } = lone(7, 'none');
+  v.home = sim.buildings.find((b) => b.type === 'tent').id; // errands need a home
+  const stable = finish(sim, 'stable');
+  const horses = sim.livestock.filter((a) => a.yard === stable.id);
+  for (let i = 0; i < 2000 && v.task?.ride !== 'leisure'; i++) { v.rideDay = -1; if (v.task && !v.task.ride) abortTask(sim, v); updateVillager(sim, v, 0.1); }
+  assert.equal(v.task?.ride, 'leisure', 'leisure ride planned');
+  let out = 0, far = 0;
+  for (let i = 0; i < 20000 && v.task; i++) {
+    updateVillager(sim, v, 0.1);
+    if (v.mount?.out === 'ride') { out++; far = Math.max(far, Math.hypot(v.x - stable.x, v.z - stable.z)); assert.equal(v.mount.x, v.x); }
+  }
+  assert.equal(v.task, null, 'ride finished');
+  assert.ok(out > 0 && far > 20, `rode out of the paddock (${far.toFixed(0)} m)`);
+  assert.ok(atHome(sim, horses), 'horse back in the paddock');
+});
+
+test('horses: no leisure rides in winter or when food is short', () => {
+  for (const [label, setup] of [['winter', (sim) => { sim.t += SEASON * 3; }], ['short food', (sim) => { sim.res.food = 0; }]]) {
+    const { sim, v } = lone(7, 'none');
+    v.home = sim.buildings.find((b) => b.type === 'tent').id;
+    finish(sim, 'stable');
+    setup(sim);
+    for (let i = 0; i < 3000; i++) { v.rideDay = -1; if (v.task) abortTask(sim, v); updateVillager(sim, v, 0.1); assert.ok(v.task?.ride !== 'leisure', `${label}: no leisure ride`); }
+  }
+});
+
+// A lone farmer in spring with a farm and a byre; time until every field is ploughed, and what the oxen did.
+function ploughRun(oxenBusy) {
+  const { sim, v } = lone(7, 'farmer');
+  const farm = finish(sim, 'farm');
+  const byre = finish(sim, 'byre');
+  const oxen = sim.livestock.filter((a) => a.kind === 'ox');
+  if (oxenBusy) for (const o of oxen) o.rider = -1;
+  const fields = sim.fields.filter((f) => f.farm === farm.id);
+  let t = 0, yoked = false;
+  for (; t < 2000 && fields.some((f) => f.state === 'grass'); t += 0.1) {
+    updateVillager(sim, v, 0.1);
+    if (v.mount?.out === 'plow') { yoked = true; assert.ok(Math.hypot(v.mount.x - v.x, v.mount.z - v.z) < 4, 'ox walks with the farmer'); }
+  }
+  for (let i = 0; i < 20000 && v.task; i++) updateVillager(sim, v, 0.1);
+  return { sim, v, byre, oxen, fields, t, yoked };
+}
+
+test('oxen: two oxen arrive once both farm and byre stand', () => {
+  const { sim } = lone(7, 'none');
+  finish(sim, 'byre');
+  assert.equal(sim.livestock.filter((a) => a.kind === 'ox').length, 0, 'no oxen without a farm');
+  finish(sim, 'farm');
+  const byre = sim.complete('byre');
+  const oxen = sim.livestock.filter((a) => a.kind === 'ox');
+  assert.equal(oxen.length, 2);
+  assert.ok(oxen.every((o) => o.yard === byre.id && inside(sim, o)), 'oxen live at the byre');
+  assert.equal(byre.herd, HERDS.byre.start, 'oxen are not part of the milk herd');
+});
+
+test('oxen: ploughing with an ox is faster than without, and the ox goes home after', () => {
+  const ox = ploughRun(false), foot = ploughRun(true);
+  assert.ok(ox.yoked, 'an ox pulled the plough');
+  assert.ok(!foot.yoked, 'no ox while all are busy');
+  assert.ok(foot.fields.every((f) => f.state !== 'grass'), 'the farmer ploughs without an ox too');
+  assert.ok(ox.t < foot.t * 0.85, `with ox ${ox.t.toFixed(0)} s, without ${foot.t.toFixed(0)} s`);
+  assert.ok(ox.oxen.every((o) => !o.out && !o.rider && inside(ox.sim, o)), 'oxen back in the byre');
+  assert.equal(ox.v.mount, null);
+});
+
+test('oxen: an aborted plough returns the ox to the byre, and the butcher never takes one', () => {
+  const { sim, v } = lone(7, 'farmer');
+  finish(sim, 'farm');
+  const byre = finish(sim, 'byre');
+  for (let i = 0; i < 20000 && v.mount?.out !== 'plow'; i++) updateVillager(sim, v, 0.1);
+  assert.equal(v.mount?.out, 'plow');
+  const o = v.mount;
+  abortTask(sim, v);
+  assert.ok(!o.out && !o.rider && inside(sim, o), 'ox back home');
+  assert.ok(sim.fields.every((f) => !f.busy), 'fields released');
+  const s = sim.findPlot('butcher');
+  sim.addBuilding('butcher', s.x, s.z, s.rot, 5).stock = 0;
+  spawnStock(sim, byre, 3);
+  v.job = 'butcher';
+  for (let i = 0; i < 12000 && byre.herd > HERDS.byre.keep; i++) updateVillager(sim, v, 0.1);
+  assert.equal(sim.livestock.filter((a) => a.kind === 'ox').length, 2, 'both oxen alive');
 });
 
 test('builders: when every bed is taken, a house is served before older projects', () => {

@@ -1,6 +1,7 @@
 // Villager behaviour: job task planners + a small action executor (go / work / do / boat / field / sleep).
 import { DEFS, SEASON, SHOP_CAP, TRADE_CAP, BATCH, HERDS, YIELD, AGE, stageOf } from './defs.js';
 import { WATER_DEEP } from '../world/terrain.js';
+import { yardSpot } from './animals.js';
 
 const go = (x, z) => ({ k: 'go', x, z });
 const walk = (x, z) => ({ k: 'walk', x, z }); // straight line, no pathfinding (piers, fields)
@@ -10,6 +11,11 @@ const task = (actions, onAbort = null) => ({ actions, i: 0, onAbort });
 // parts of the day (dayFrac) for gatherings: funeral in the morning, wedding feast and festival in the afternoon
 const FUNERAL = [0.3, 0.6], WEDDING = [0.42, 0.75], FESTIVAL_FROM = 0.45;
 export const CREW_MAX = 10; // builders working one building at once
+// Riding: a worker whose first walk is longer than RIDE_DIST takes a free horse if fetching it saves time;
+// mounted he moves RIDE_SPEED times faster. Leisure rides: afternoons, LEISURE_P per adult per day.
+const RIDE_DIST = 60, RIDE_SPEED = 2.2, LEISURE = [0.45, 0.7], LEISURE_P = 0.05;
+// Behind an ox the plough turns two rows per pass at PLOW_SPEED (by hand: one row at 0.85).
+const PLOW_SPEED = 1.1, OX_ROWS = 2;
 
 export function updateVillager(sim, v, dt) {
   v.animT += dt;
@@ -40,12 +46,46 @@ export function abortTask(sim, v) {
   v.tool = null;
   v.path = null;
   if (v.inBoat) disembark(sim, v);
+  if (v.mount) release(sim, v, true);
   v.visible = true;
+}
+
+// Horses and oxen: book a free one, lead or ride it, and let it go (an abort sends it straight back to its yard).
+function book(v, a) { a.rider = v.id; v.mount = a; }
+function release(sim, v, home) {
+  const a = v.mount, yard = sim.byId(a.yard);
+  v.mount = null;
+  a.rider = 0;
+  if (a.out) [a.x, a.z] = home && yard ? yardSpot(sim, yard) : [v.x, v.z]; // let go where its leader stands
+  a.out = null;
+  a.tx = a.x; a.tz = a.z;
+}
+// A ridden horse is under its rider; an ox at the plough walks ahead of the farmer.
+const AHEAD = { ride: 0, plow: 2.4 };
+function lead(v, a) {
+  const ahead = AHEAD[a.out] || 0;
+  a.x = v.x + Math.sin(v.heading) * ahead; a.z = v.z + Math.cos(v.heading) * ahead;
+  a.heading = v.heading;
+}
+// Into the yard to the booked animal (an ox is taken from behind, where the farmer walks), take it (out = 'ride' or
+// 'plow') and lead it out of the gate.
+function fetchAnimal(sim, yard, a, out) {
+  const [gx, gz] = sim.doorOf(yard);
+  const L = Math.hypot(a.x - gx, a.z - gz) || 1, back = Math.min(AHEAD[out], L * 0.9);
+  return [go(gx, gz), walk(a.x - ((a.x - gx) / L) * back, a.z - ((a.z - gz) / L) * back), doit(() => { a.out = out; }), walk(gx, gz)];
+}
+// Back through the gate to a spot inside, where the animal is let go.
+function returnAnimal(sim, v, yard) {
+  const [gx, gz] = sim.doorOf(yard);
+  return [go(gx, gz), walk(...yardSpot(sim, yard)), doit(() => release(sim, v, false))];
+}
+function freeHorse(sim, stable) {
+  return sim.livestock.find((a) => a.yard === stable.id && a.kind === 'horse' && !a.young && !a.rider);
 }
 
 function moveAlong(sim, v, dt, speedMul = 1) {
   const p = v.path;
-  let dist = v.speed * speedMul * dt;
+  let dist = v.speed * speedMul * (v.mount?.out === 'ride' ? RIDE_SPEED : 1) * dt;
   const k = sim.terrain.cellOf(v.x, v.z);
   if (k >= 0) {
     const road = sim.roads.level(k);
@@ -66,6 +106,7 @@ function moveAlong(sim, v, dt, speedMul = 1) {
   }
   const nk = sim.terrain.cellOf(v.x, v.z);
   if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk); }
+  if (v.mount?.out) lead(v, v.mount);
   return v.pi >= p.length;
 }
 
@@ -87,12 +128,12 @@ function run(sim, v, a, dt) {
         v.pi = 1;
         if (!v.path) return 'fail';
       }
-      v.anim = 'walk';
+      v.anim = v.mount?.out === 'ride' ? 'ride' : 'walk';
       return moveAlong(sim, v, dt) ? 'done' : null;
     }
     case 'walk': {
       if (!a.started) { a.started = true; v.path = [[v.x, v.z], [a.x, a.z]]; v.pi = 1; }
-      v.anim = a.anim || 'walk';
+      v.anim = v.mount?.out === 'ride' ? 'ride' : a.anim || 'walk';
       return moveAlong(sim, v, dt, a.speed || 1) ? 'done' : null;
     }
     case 'work': {
@@ -208,6 +249,12 @@ function errandTask(sim, v) {
       if (sim.rng() < (sim.res.food < sim.villagers.length * 4 ? 0.7 : 0.35)) return shopTask(sim, v, shops[Math.floor(sim.rng() * shops.length)]);
     }
   }
+  const stable = sim.complete('stable');
+  if (stable && f > LEISURE[0] && f < LEISURE[1] && v.rideDay !== day && stageOf(v.age) === 'adult' && sim.seasonIndex() !== 3 && !sim.hunger && sim.res.food >= sim.villagers.length * 1.5) {
+    v.rideDay = day;
+    const ride = sim.rng() < LEISURE_P && leisureRide(sim, v, stable);
+    if (ride) return ride;
+  }
   const tav = sim.complete('tavern');
   if (f > 0.7 && v.aleDay !== day && tav && sim.res.ale >= 0.5) {
     v.aleDay = day;
@@ -239,6 +286,66 @@ function shopTask(sim, v, b) {
     b.stock += back;
     sim.res.food += n - back;
   });
+}
+
+// A ride for pleasure on a free horse: out of the paddock, a loop round the village edge (paths follow the roads
+// where they can) and back.
+function leisureRide(sim, v, stable) {
+  const h = freeHorse(sim, stable);
+  if (!h) return null;
+  const c = sim.center, T = sim.terrain;
+  const R = Math.min(50, 20 + sim.villagers.length * 0.5);
+  const a0 = Math.atan2(stable.x - c.x, stable.z - c.z);
+  const loop = [];
+  for (let i = 1; i <= 3; i++) {
+    for (let n = 0; n < 6; n++) { // jitter until the point is open ground
+      const a = a0 + i * 1.57 + (sim.rng() - 0.5) * 0.6, r = R * (0.85 + sim.rng() * 0.3);
+      const x = c.x + Math.sin(a) * r, z = c.z + Math.cos(a) * r, k = T.cellOf(x, z);
+      if (k >= 0 && !sim.occ[k] && !T.water[k] && !sim.reserved[k]) { loop.push(go(x, z)); break; }
+    }
+  }
+  if (!loop.length) return null;
+  book(v, h);
+  const t = task([...fetchAnimal(sim, stable, h, 'ride'), ...loop, ...returnAnimal(sim, v, stable)]);
+  t.ride = 'leisure';
+  return t;
+}
+
+// A far first walk: fetch a free horse if the stable is on the way, ride out, tether it a few steps short of the work
+// spot, walk back to it after the work, ride the last leg (the drop-off) and return it. No free horse: on foot as before.
+function mounted(sim, v, t) {
+  const first = t && t.actions[0];
+  if (!first || first.k !== 'go') return t;
+  const far = Math.hypot(first.x - v.x, first.z - v.z);
+  const stable = far > RIDE_DIST && sim.complete('stable');
+  // only when walking to the stable and riding on from there is quicker than walking straight out
+  const h = stable && Math.hypot(stable.x - v.x, stable.z - v.z) + Math.hypot(first.x - stable.x, first.z - stable.z) / RIDE_SPEED < far && freeHorse(sim, stable);
+  const last = t.actions.map((a) => a.k).lastIndexOf('go');
+  if (!h || last < 1) return t;
+  book(v, h);
+  const back = go(first.x, first.z); // to the tethered horse; set once it is tethered
+  const tether = doit(() => {
+    [h.x, h.z] = behind(v.path, 3);
+    h.heading = Math.atan2(v.x - h.x, v.z - h.z);
+    h.out = 'tether';
+    back.x = h.x; back.z = h.z;
+  });
+  const r = task([
+    ...fetchAnimal(sim, stable, h, 'ride'), first, tether, ...t.actions.slice(1, last),
+    back, doit(() => { h.out = 'ride'; }), ...t.actions.slice(last), ...returnAnimal(sim, v, stable),
+  ], t.onAbort);
+  r.ride = 'work';
+  return r;
+}
+
+// The point d back along a path from its end (the path just walked is known to be open ground).
+function behind(path, d) {
+  for (let i = path.length - 1; i > 0; i--) {
+    const [ax, az] = path[i - 1], [bx, bz] = path[i], L = Math.hypot(bx - ax, bz - az);
+    if (L >= d) return [bx + ((ax - bx) / L) * d, bz + ((az - bz) / L) * d];
+    d -= L;
+  }
+  return path[0];
 }
 
 function tavernTask(sim, v, t) {
@@ -282,20 +389,20 @@ function butcherTask(sim, v) {
       doit(() => { v.load = null; }),
     ], () => { if (!done) { sim.res.meat += n; spill(sim, 'meat'); } });
   }
-  const pen = !full && sim.buildings.find((p) => p.stage === 5 && HERDS[p.model]?.keep && p.herd > HERDS[p.model].keep);
-  const beast = pen && sim.livestock.find((s) => s.pen === pen.id);
+  const yard = !full && Object.keys(HERDS).flatMap((m) => sim.completeAll(m)).find((y) => HERDS[y.model].keep && y.herd > HERDS[y.model].keep);
+  const beast = yard && sim.livestock.find((s) => s.yard === yard.id && s.kind === HERDS[yard.model].kind);
   if (beast) {
-    const h = HERDS[pen.model];
-    const [gx, gz] = sim.doorOf(pen);
+    const h = HERDS[yard.model];
+    const [gx, gz] = sim.doorOf(yard);
     return task([
       go(gx, gz),
       walk(beast.x, beast.z),
       work(2, 'kneel', null, [beast.x, beast.z]),
       doit(() => {
         const i = sim.livestock.indexOf(beast);
-        if (i < 0 || pen.herd <= h.keep) return false;
+        if (i < 0 || yard.herd <= h.keep) return false;
         sim.livestock.splice(i, 1);
-        pen.herd--;
+        yard.herd--;
         v.load = 'carcass';
       }),
       walk(gx, gz),
@@ -692,9 +799,10 @@ function hunterTask(sim, v) {
   });
 }
 
-function fieldRowPoints(sim, f, row) {
-  const lx = -f.w / 2 + (row + 0.5) * (f.w / f.rows);
-  const up = row % 2 === 0;
+// Start and end of the furrow for row (n rows side by side in one pass), alternating direction pass by pass.
+function fieldRowPoints(sim, f, row, n = 1) {
+  const lx = -f.w / 2 + (row + n / 2) * (f.w / f.rows);
+  const up = Math.floor(row / n) % 2 === 0;
   const a = sim.toWorld(f, lx, up ? -f.d / 2 + 0.6 : f.d / 2 - 0.6);
   const b = sim.toWorld(f, lx, up ? f.d / 2 - 0.6 : -f.d / 2 + 0.6);
   return [a, b];
@@ -722,6 +830,8 @@ function farmerTask(sim, v) {
     }
     return null;
   }
+  const ox = op === 'plow' && sim.livestock.find((a) => a.kind === 'ox' && !a.rider);
+  if (ox) return oxPlowTask(sim, v, ox, f);
   f.busy = v.id;
   const anim = { plow: 'hoe', sow: 'sow', harvest: 'harvest' }[op];
   const tool = { plow: 'hoe', sow: null, harvest: 'scythe' }[op];
@@ -758,6 +868,30 @@ function farmerTask(sim, v) {
   return t;
 }
 
+// Fetch an ox from the byre and plough every field of this farm still in grass or stubble, two rows a pass, then
+// take the ox home. One fetch serves the whole farm, so the walk to the byre is paid once.
+function oxPlowTask(sim, v, ox, f0) {
+  const byre = sim.byId(ox.yard);
+  const fields = [f0, ...sim.fields.filter((f) => f !== f0 && f.live && f.farm === f0.farm && !f.busy && (f.state === 'grass' || f.state === 'stubble'))];
+  book(v, ox);
+  const actions = [...fetchAnimal(sim, byre, ox, 'plow')];
+  for (const f of fields) {
+    f.busy = v.id;
+    actions.push(go(...fieldRowPoints(sim, f, f.row, Math.min(OX_ROWS, f.rows - f.row))[0]));
+    for (let r = f.row; r < f.rows; r += OX_ROWS) {
+      const n = Math.min(OX_ROWS, f.rows - r);
+      const [a, b] = fieldRowPoints(sim, f, r, n);
+      actions.push(walk(a[0], a[1]), { k: 'walk', x: b[0], z: b[1], anim: 'plow', speed: PLOW_SPEED });
+      actions.push(doit(() => {
+        f.row = r + n;
+        f.progress = f.row / f.rows;
+        if (f.row >= f.rows) { f.row = 0; f.progress = 0; f.state = 'plowed'; f.busy = 0; }
+      }));
+    }
+  }
+  return task([...actions, ...returnAnimal(sim, v, byre)], () => { for (const f of fields) if (f.busy === v.id) f.busy = 0; });
+}
+
 function shepherdTask(sim, v) {
   const pens = sim.completeAll('pen');
   if (!pens.length) return null;
@@ -777,14 +911,14 @@ function shepherdTask(sim, v) {
 // Honey is kept for the brewer once the brewery stands; everything else goes into the food store at the gate.
 function herderTask(sim, v) {
   const day = sim.dayIndex(), winter = sim.seasonIndex() === 3;
-  const b = sim.buildings.find((x) => x.stage === 5 && YIELD[x.model] && x.yieldDay !== day && !(winter && x.model === 'hives'));
+  // a door walled in by later buildings is skipped for the day (it used to be booked, failed and retried all day)
+  const b = sim.buildings.find((x) => x.stage === 5 && YIELD[x.model] && x.yieldDay !== day && !(winter && x.model === 'hives') && reachable(sim, v, x, ...sim.doorOf(x)));
   if (!b) return null;
   b.yieldDay = day; // booked, so a second herder takes the next building
-  const [prod, per] = YIELD[b.model];
+  const y = YIELD[b.model];
   const [gx, gz] = sim.doorOf(b);
-  const pen = HERDS[b.model];
   // inside an enclosure: kneel by one of its animals; at the hives: tend them from the front
-  const beast = pen && sim.livestock.find((s) => s.pen === b.id);
+  const beast = y.perHead && sim.livestock.find((s) => s.yard === b.id && s.kind === HERDS[b.model].kind);
   const at = beast ? [beast.x, beast.z] : [b.x, b.z];
   let done = false;
   return task([
@@ -794,9 +928,10 @@ function herderTask(sim, v) {
     ...(beast ? [walk(gx, gz)] : []),
     doit(() => {
       done = true;
-      const n = per * (pen ? b.herd || 0 : 1);
-      sim.made[prod] = (sim.made[prod] || 0) + n;
-      if (prod === 'honey' && sim.complete('brewery')) { sim.res.honey += n; spill(sim, 'honey'); } else sim.res.food += n;
+      if (b.model === 'hives' && sim.seasonIndex() === 3) return; // booked in autumn, but the bees have shut in for winter
+      const n = y.n * (y.perHead ? b.herd || 0 : 1);
+      sim.made[y.prod] = (sim.made[y.prod] || 0) + n;
+      if (y.prod === 'honey' && sim.complete('brewery')) { sim.res.honey += n; spill(sim, 'honey'); } else sim.res.food += n;
     }),
   ], () => { if (!done) b.yieldDay = -1; });
 }
@@ -929,12 +1064,12 @@ function workPoint(sim, b) {
 
 const JOBS = {
   builder: (s, v) => builderTask(s, v),
-  woodcutter: (s, v) => woodcutterTask(s, v),
-  quarrier: (s, v) => quarryTask(s, v),
+  woodcutter: (s, v) => mounted(s, v, woodcutterTask(s, v)),
+  quarrier: (s, v) => mounted(s, v, quarryTask(s, v)),
   sawyer: (s, v) => sawyerTask(s, v),
   smith: smithTask,
   fisher: fisherTask,
-  hunter: hunterTask,
+  hunter: (s, v) => mounted(s, v, hunterTask(s, v)),
   farmer: farmerTask,
   shepherd: shepherdTask,
   herder: herderTask,

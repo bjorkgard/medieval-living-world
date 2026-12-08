@@ -1,4 +1,4 @@
-// Deer in the forests (hunted) and livestock (sheep, hens, pigs, cows) inside their enclosures.
+// Deer in the forests (hunted) and livestock (sheep, hens, pigs, cows, horses, oxen) inside their enclosures (yards).
 import { SEASON, HERDS } from './defs.js';
 
 export function initAnimals(sim) {
@@ -27,14 +27,18 @@ function walkable(sim, x, z) {
   return k >= 0 && !sim.terrain.water[k] && !sim.occ[k] && sim.terrain.slope[k] < 1.8 && sim.reserved[k] !== 3;
 }
 
-// young: born in the enclosure (drawn smaller), not part of the starting herd
-export function spawnStock(sim, pen, n, young = false) {
-  const kind = HERDS[pen.model].kind;
-  pen.herd = (pen.herd || 0) + n;
+export function yardSpot(sim, yard) {
+  return sim.toWorld(yard, (sim.rng() - 0.5) * yard.w * 0.7, (sim.rng() - 0.5) * yard.d * 0.7);
+}
+
+// young: born in the enclosure (drawn smaller), not part of the starting herd. Another kind (oxen at the byre) lives
+// in the yard without counting in its herd. rider: villager who booked the animal; out: 'ride', 'tether' or 'plow'.
+export function spawnStock(sim, yard, n, young = false, kind = HERDS[yard.model].kind) {
+  if (kind === HERDS[yard.model].kind) yard.herd = (yard.herd || 0) + n;
   for (let i = 0; i < n; i++) {
     // ids from nextId, not the array length: the butcher removes animals, so lengths repeat
-    const [x, z] = sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.7, (sim.rng() - 0.5) * pen.d * 0.7);
-    sim.livestock.push({ id: sim.nextId++, kind, pen: pen.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, young });
+    const [x, z] = yardSpot(sim, yard);
+    sim.livestock.push({ id: sim.nextId++, kind, yard: yard.id, x, z, heading: sim.rng() * 6.28, tx: x, tz: z, pause: sim.rng() * 5, moving: false, young, rider: 0, out: null });
   }
 }
 
@@ -68,9 +72,10 @@ export function updateAnimals(sim, dt) {
     d.run -= dt;
   }
   for (const s of sim.livestock) {
-    const pen = sim.byId(s.pen);
-    if (!pen) continue;
-    moveAnimal(sim, s, dt, HERDS[pen.model].speed, () => sim.toWorld(pen, (sim.rng() - 0.5) * pen.w * 0.75, (sim.rng() - 0.5) * pen.d * 0.75), () => true);
+    const yard = sim.byId(s.yard);
+    if (!yard) continue;
+    if (s.rider) { s.moving = false; continue; } // booked: waits for its rider, or moves with him (villagers.js)
+    moveAnimal(sim, s, dt, HERDS[yard.model].speed, () => sim.toWorld(yard, (sim.rng() - 0.5) * yard.w * 0.75, (sim.rng() - 0.5) * yard.d * 0.75), () => true);
   }
 }
 

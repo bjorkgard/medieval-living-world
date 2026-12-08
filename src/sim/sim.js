@@ -6,7 +6,7 @@ import { Roads, ROAD_WEAR } from './roads.js';
 import { Pathfinder } from './pathfind.js';
 import {
   DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F, PRODUCER,
-  AGE, MAX_POP, HERDS, YIELD, stageOf,
+  AGE, MAX_POP, HERDS, YIELD, OXEN, stageOf,
 } from './defs.js';
 import { updateVillager, abortTask } from './villagers.js';
 import { initAnimals, updateAnimals, spawnStock } from './animals.js';
@@ -257,6 +257,8 @@ export class Sim {
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
     if (b.model === 'farm') this.makeFieldsLive(b);
     if (HERDS[b.model]) spawnStock(this, b, HERDS[b.model].start);
+    const byre = this.complete('byre');
+    if ((b.model === 'byre' || b.model === 'farm') && byre && !byre.oxen && this.complete('farm')) { byre.oxen = OXEN; spawnStock(this, byre, OXEN, false, 'ox'); }
     if (b.type === 'butcher' || b.type === 'bakery') b.stock = 0;
     if (b.type === 'market') for (const k of b.cells) this.roads.cobble[k] = 1;
     if (b.ring) this.applyRing(b);
@@ -325,9 +327,12 @@ export class Sim {
       wear += this.roads.wear[k];
     }
     if (hi - lo > (def.w > 11 ? 4.5 : 3.2) || lo < 0.5) return null;
-    const door = this.toWorld({ x, z, rot }, 0, def.d / 2 + 1.5);
-    const dk = T.cellOf(door[0], door[1]);
-    if (dk < 0 || this.occ[dk] || this.room[dk] || T.water[dk]) return null;
+    // the door and the cell beyond it must be open, or a building in front can leave it reachable only diagonally
+    for (const out of [1.5, 3.5]) {
+      const door = this.toWorld({ x, z, rot }, 0, def.d / 2 + out);
+      const dk = T.cellOf(door[0], door[1]);
+      if (dk < 0 || this.occ[dk] || this.room[dk] || T.water[dk]) return null;
+    }
     if (variant !== undefined && !this.roomFree({ x, z, rot, w: def.w, d: def.d, y: (lo + hi) / 2, variant })) return null;
     const trees = this.treesNear(x, z, Math.max(def.w, def.d) / 2 + 1).filter((t) => t.state === 'standing').length;
     return { range: hi - lo, wear, trees, h: (lo + hi) / 2 };
