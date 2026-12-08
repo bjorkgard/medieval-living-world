@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, DAY, SEASON } from '../src/sim/sim.js';
 import { YEAR, HERDS, stageOf } from '../src/sim/defs.js';
-import { EVENT_GAP, EVENT_MIN_GAP, EVENT_LIMIT } from '../src/sim/events.js';
+import { EVENT_GAP, EVENT_MIN_GAP, EVENT_LIMIT, EVENT_KINDS } from '../src/sim/events.js';
+import { mulberry32 } from '../src/core/rng.js';
 import { spawnStock } from '../src/sim/animals.js';
 import { task, work, go } from '../src/sim/villagers.js';
 
@@ -360,4 +361,19 @@ test('snapshot exposes the running event', () => {
   at(sim, 1, 0.3);
   sim.startEvent('minstrel');
   assert.deepEqual(sim.snapshot().event, { kind: 'minstrel', phase: sim.event.phase });
+});
+
+test('events: the scheduler picks fairly among the kinds that can happen here, whatever the hour when it fires', () => {
+  const seen = {};
+  for (let salt = 1; salt <= 60; salt++) {
+    const sim = farmyard(42);
+    for (let i = 0; i < 3; i++) sim.spawnVillager(sim.site.x, sim.site.z + 6 + i, i % 2 === 0); // over the minimum population
+    at(sim, 1, 0.5); // summer afternoon: only bees and the escape are within their hours now
+    sim.erng = mulberry32(salt);
+    sim.nextEventT = sim.t;
+    for (let i = 0; i < 3 * DAY / 0.1 && !sim.event; i++) { sim.t += 0.1; sim.updateEvent(0); }
+    assert.ok(sim.event, `salt ${salt}: nothing started in 3 days`);
+    seen[sim.event.kind] = (seen[sim.event.kind] || 0) + 1;
+  }
+  assert.deepEqual(Object.keys(seen).sort(), [...EVENT_KINDS].sort(), `kinds picked ${JSON.stringify(seen)}`);
 });

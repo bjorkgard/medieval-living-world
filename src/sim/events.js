@@ -10,13 +10,15 @@ import { abortTask, runAction, go, walk, work, doit, task, WEDDING } from './vil
 export const EVENT_GAP = SEASON * 2; // mean time from one event's end to the next
 export const EVENT_MIN_GAP = SEASON; // never closer than this
 const EVENT_MIN_POP = 15; // no random events in a smaller (and still fragile) village, nor while it goes hungry
-const EVENT_RETRY = DAY * 0.1; // nothing can start now (wrong season or hour): look again this much later
+const EVENT_RETRY = DAY * 0.1; // nothing can start now (too few, hungry, no kind fits here): look again this much later
+const EVENT_WAIT = DAY * 2; // a chosen kind not started by then (a wedding day, hunger) is chosen again
 const EDGE_R = 40; // visitors appear on the road this far from the centre (the map edge is a day's walk away)
 
 const centre = (sim) => sim.complete('market') || sim.campfire;
 const stage = (v) => stageOf(v.age);
 const free = (sim, v) => v.visible && !v.hike && stage(v) !== 'baby';
-const daytime = (sim, a = 0.26, b = 0.45) => { const f = sim.dayFrac(); return f > a && f < b; };
+const fits = (sim, K) => !K.ok || K.ok(sim);
+const inHours = (sim, K) => { const f = sim.dayFrac(); return f > K.hours[0] && f < K.hours[1]; };
 const near = (list, x, z) => list.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
 
 // A spot r0..r1 from (x, z) on open ground (no building, no water), or (x, z) itself.
@@ -124,14 +126,14 @@ function chaseTask(sim, v, e) {
 // A villager who may chase or fight off something: adult or teen, not away, not a baby (sleepers too: they wake).
 const able = (v) => !v.hike && (stage(v) === 'adult' || stage(v) === 'teen');
 
-// Each kind: ok (may it start now), start (false = not here), tick (true = over), task (what a pulled-in villager
+// Each kind: hours (part of the day it may start in), ok (may it happen here: buildings, season; none = always), start (false = not here), tick (true = over), task (what a pulled-in villager
 // does now; null = back to normal life), visit (a visitor's task for the phase), limit (hard end), view (camera).
 const KINDS = {
   // Night only: the streak crosses the sky until dawn; villagers still outdoors gather in the centre and stare up.
   comet: {
     limit: DAY * 0.5,
     view: { dist: 30, pitch: 0.15 },
-    ok: (sim) => { const f = sim.dayFrac(); return f > 0.79 && f < 0.86; },
+    hours: [0.79, 0.86],
     start(sim, e) {
       const c = centre(sim);
       Object.assign(e, { x: c.x, z: c.z, sky: sim.erng() * Math.PI * 2, len: (1.22 - sim.dayFrac()) * DAY, phase: 'sky' });
@@ -153,7 +155,8 @@ const KINDS = {
   turnip: {
     limit: DAY * 1.5,
     view: { dist: 18, pitch: 0.5 },
-    ok: (sim) => { const s = sim.seasonIndex(); return (s === 1 || s === 2) && daytime(sim, 0.12, 0.3) && sim.fields.some((f) => f.live); },
+    hours: [0.12, 0.3],
+    ok: (sim) => { const s = sim.seasonIndex(); return (s === 1 || s === 2) && sim.fields.some((f) => f.live); },
     start(sim, e) {
       const f = pick(sim.erng, sim.fields.filter((ff) => ff.live));
       Object.assign(e, { field: f.id, x: f.x, z: f.z, dir: [Math.cos(f.rot), -Math.sin(f.rot)], grow: 0, crew: [], ready: new Set(), phase: 'grow' });
@@ -199,7 +202,7 @@ const KINDS = {
   pilgrims: {
     limit: DAY * 2.2,
     view: { dist: 26, pitch: 0.55 },
-    ok: (sim) => daytime(sim, 0.24, 0.32), // early, so they pray by daylight
+    hours: [0.24, 0.32], // early, so they pray by daylight
     start(sim, e) {
       const c = centre(sim), edge = edgePoint(sim, c);
       if (!edge) return false;
@@ -261,7 +264,7 @@ const KINDS = {
   minstrel: {
     limit: DAY * 1.6,
     view: { dist: 20, pitch: 0.5 },
-    ok: (sim) => daytime(sim, 0.24, 0.32),
+    hours: [0.24, 0.32],
     start(sim, e) {
       const c = centre(sim), edge = edgePoint(sim, c);
       if (!edge) return false;
@@ -321,7 +324,8 @@ const KINDS = {
   bees: {
     limit: DAY * 1.2,
     view: { dist: 20, pitch: 0.45 },
-    ok: (sim) => { const s = sim.seasonIndex(); return (s === 0 || s === 1) && daytime(sim, 0.26, 0.6) && !!sim.complete('hives'); },
+    hours: [0.26, 0.6],
+    ok: (sim) => { const s = sim.seasonIndex(); return (s === 0 || s === 1) && !!sim.complete('hives'); },
     start(sim, e) {
       const h = sim.complete('hives');
       const v = near(sim.villagers.filter((o) => free(sim, o) && (stage(o) === 'adult' || stage(o) === 'teen')), h.x, h.z)[0];
@@ -371,7 +375,8 @@ const KINDS = {
   escape: {
     limit: DAY * 1.2,
     view: { dist: 20, pitch: 0.5 },
-    ok: (sim) => daytime(sim, 0.26, 0.6) && ['sty', 'byre'].some((m) => sim.complete(m)),
+    hours: [0.26, 0.6],
+    ok: (sim) => ['sty', 'byre'].some((m) => sim.complete(m)),
     start(sim, e) {
       const yards = ['sty', 'byre'].map((m) => sim.complete(m)).filter(Boolean);
       const runners = yards.flatMap((y) => sim.livestock.filter((a) => a.yard === y.id && a.kind === HERDS[y.model].kind && !a.young && !a.rider));
@@ -399,7 +404,8 @@ const KINDS = {
   wolf: {
     limit: DAY * 1.2,
     view: { dist: 22, pitch: 0.5 },
-    ok: (sim) => { const f = sim.dayFrac(); return f > 0.79 && f < 0.85 && !!sim.complete('pen'); },
+    hours: [0.79, 0.85],
+    ok: (sim) => !!sim.complete('pen'),
     start(sim, e) {
       const pen = sim.complete('pen'), T = sim.terrain;
       let lair = null;
@@ -459,7 +465,8 @@ const KINDS = {
   tax: {
     limit: DAY * 1.2,
     view: { dist: 22, pitch: 0.5 },
-    ok: (sim) => sim.seasonIndex() !== 3 && daytime(sim, 0.26, 0.45),
+    hours: [0.26, 0.45],
+    ok: (sim) => sim.seasonIndex() !== 3,
     start(sim, e) {
       const c = centre(sim), edge = edgePoint(sim, c);
       if (!edge) return false;
@@ -517,7 +524,7 @@ const KINDS = {
   knight: {
     limit: DAY * 1.5,
     view: { dist: 22, pitch: 0.5 },
-    ok: (sim) => daytime(sim, 0.26, 0.45),
+    hours: [0.26, 0.45],
     start(sim, e) {
       const c = centre(sim), edge = edgePoint(sim, c);
       if (!edge) return false;
@@ -601,6 +608,7 @@ export const EventLife = {
     this.event = null;
     this.lastEvent = null;
     this.visitors = [];
+    this.eventKind = null; // chosen, waiting for its hours
     this.nextEventT = this.t + this.eventGap();
   },
 
@@ -609,7 +617,7 @@ export const EventLife = {
   // Starts an event of this kind now if it can happen here and now; false otherwise (also while another plays).
   startEvent(kind) {
     const K = KINDS[kind];
-    if (this.event || !K || this.feastAhead() || !K.ok(this)) return false;
+    if (this.event || !K || this.feastAhead() || !fits(this, K) || !inHours(this, K)) return false;
     const e = { id: this.nextId++, kind, phase: 'start', x: 0, z: 0, t: 0, phaseT: 0, done: new Set() };
     if (K.start(this, e) === false) { this.visitors = []; return false; }
     this.event = e;
@@ -622,8 +630,18 @@ export const EventLife = {
     const e = this.event;
     if (!e) {
       if (this.t < this.nextEventT) return;
-      const kinds = this.villagers.length >= EVENT_MIN_POP && !this.hunger ? EVENT_KINDS.filter((k) => KINDS[k].ok(this)) : [];
-      if (!kinds.length || !this.startEvent(pick(this.erng, kinds))) this.nextEventT = this.t + EVENT_RETRY;
+      // The kind is chosen first, among those that fit the village, then waits for its hours. Choosing among kinds
+      // within their hours at the instant the timer fired let the earliest windows (turnip, wolf) starve the rest.
+      let k = this.eventKind;
+      if (!k || this.t > this.eventKindT || !fits(this, KINDS[k])) {
+        const kinds = this.villagers.length >= EVENT_MIN_POP && !this.hunger ? EVENT_KINDS.filter((kk) => fits(this, KINDS[kk])) : [];
+        if (!kinds.length) { this.eventKind = null; this.nextEventT = this.t + EVENT_RETRY; return; }
+        k = this.eventKind = pick(this.erng, kinds);
+        this.eventKindT = this.t + EVENT_WAIT;
+      }
+      if (!inHours(this, KINDS[k])) return;
+      if (this.villagers.length < EVENT_MIN_POP || this.hunger || !this.startEvent(k)) this.nextEventT = this.t + EVENT_RETRY;
+      else this.eventKind = null;
       return;
     }
     if (this.feastAhead() && this.dayFrac() > WEDDING[0]) { e.cut = 'wedding'; this.endEvent(); return; }
