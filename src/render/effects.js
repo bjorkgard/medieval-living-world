@@ -7,6 +7,7 @@ import { G } from './env.js';
 const _M = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 const _p = new THREE.Vector3(), _one = new THREE.Vector3(1, 1, 1), _bird = new THREE.Vector3(0.7, 0.7, 0.7);
 const BEACON_PX = 48; // least on-screen size (px) of a lighthouse fire's glow
+const BEACON_SLOTS = 8; // MAX_VILLAGES is 4, one lighthouse each
 const _still = [0, 0], _snowWind = [0, 0], _windV = [0, 0];
 
 const PVERT = /* glsl */ `
@@ -106,6 +107,7 @@ export class Effects {
     this.sparks = new Pool(scene, 500, tex.soft, true);
     this.fire = new Pool(scene, 300, tex.soft, true);
     this.glow = new Pool(scene, 256, tex.soft, true);
+    this.beaconGlow = new Pool(scene, BEACON_SLOTS, tex.soft, true, false); // fog-free: a lighthouse halo shows at any range
     this.emitters = [];
     this.lightAnchors = [];
     this.pointLights = [];
@@ -240,21 +242,25 @@ export class Effects {
     this.fire.update(dt, 0, _still, 0.5);
 
     // lantern / window glows and nearest point lights
-    const glowN = Math.min(this.lightAnchors.length, this.glow.n);
-    for (let i = 0; i < this.glow.n; i++) {
-      if (i >= glowN) { this.glow.alpha[i] = 0; continue; }
-      const a = this.lightAnchors[i];
-      this.glow.pos.set(a.p, i * 3);
+    const gp = this.glow, bp = this.beaconGlow;
+    let gi = 0, ci = 0;
+    for (const a of this.lightAnchors) {
+      const beacon = a.kind === 'beacon', P = beacon ? bp : gp, i = beacon ? ci : gi;
+      if (i >= P.n) continue;
+      if (beacon) ci++; else gi++;
+      P.pos.set(a.p, i * 3);
       const fl = 0.9 + Math.sin(time * 11 + i) * 0.05 + Math.sin(time * 23 + i * 3) * 0.05;
-      const on = a.kind === 'fire' ? 0.5 + night * 0.5 : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 0.9 : 0.35) : a.kind === 'beacon' ? lit : night;
+      const on = a.kind === 'fire' ? 0.5 + night * 0.5 : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 0.9 : 0.35) : beacon ? lit : night;
       // a beacon's glow keeps at least BEACON_PX on screen however far off, so the fire reads from across the map
-      const far = a.kind === 'beacon' ? (BEACON_PX * Math.hypot(a.p[0] - cam.x, a.p[1] - cam.y, a.p[2] - cam.z)) / this.glow.mat.uniforms.uScale.value : 0;
-      this.glow.size[i] = Math.max(far, a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : a.kind === 'beacon' ? 30 : 3.2) * fl;
-      this.glow.alpha[i] = on * (a.kind === 'lantern' ? 0.55 : a.kind === 'beacon' ? 0.8 : 0.45);
-      const gc = this.glow.col, k = i * 3;
+      const far = beacon ? (BEACON_PX * Math.hypot(a.p[0] - cam.x, a.p[1] - cam.y, a.p[2] - cam.z)) / P.mat.uniforms.uScale.value : 0;
+      P.size[i] = Math.max(far, a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : beacon ? 30 : 3.2) * fl;
+      P.alpha[i] = on * (a.kind === 'lantern' ? 0.55 : beacon ? 0.8 : 0.45);
+      const gc = P.col, k = i * 3;
       gc[k] = a.color.r; gc[k + 1] = a.color.g; gc[k + 2] = a.color.b;
     }
-    for (const at of ['position', 'aSize', 'aAlpha', 'aColor']) this.glow.geo.attributes[at].needsUpdate = true;
+    for (let i = gi; i < gp.n; i++) gp.alpha[i] = 0;
+    for (let i = ci; i < bp.n; i++) bp.alpha[i] = 0;
+    for (const P of [gp, bp]) for (const at of ['position', 'aSize', 'aAlpha', 'aColor']) P.geo.attributes[at].needsUpdate = true;
     // nearest anchors by partial selection (few lights, no sort/alloc)
     const anchors = this.lightAnchors, near = this._near || (this._near = []);
     near.length = 0;
@@ -360,6 +366,6 @@ export class Effects {
   }
 
   resize(h) {
-    for (const p of [this.smoke, this.sparks, this.fire, this.glow, this.snowPool]) p.mat.uniforms.uScale.value = h * 0.9;
+    for (const p of [this.smoke, this.sparks, this.fire, this.glow, this.beaconGlow, this.snowPool]) p.mat.uniforms.uScale.value = h * 0.9;
   }
 }
