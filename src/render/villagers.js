@@ -275,6 +275,7 @@ function makeCow(s) {
 // out, a tethering post while it waits at a work spot.
 const HORSE_COLS = [0x9a5a30, 0x7a4626, 0xb0703a, 0x8a5032, 0xa86a40]; // chestnut and bay shades; mane and tail darker
 export const SADDLE = 1.5; // rider's pelvis height above the ground
+const CART_SEAT = 1.12, WHEEL_R = 0.55; // carter's pelvis height on the cart bench; cart wheel radius
 function makeHorse(s) {
   const P = MATS.plain, col = HORSE_COLS[s.id % HORSE_COLS.length], dark = 0x2a2018;
   const r = animal(geo((K) => {
@@ -303,7 +304,41 @@ function makeHorse(s) {
     K.cyl(P, 0.012, 0.012, 0.8, 3, 0, 1.3, 1.35, { rx: 1.0, color: 0xc0b090 }); // rope to the halter
   }), BODY);
   r.body.add(r.saddle, r.tether);
+  if (!s.young) r.cart = makeCart(r);
   return r;
+}
+
+// A two-wheeled cart behind a horse (shafts to its shoulders, the carter's bench at the front, villagers.js AHEAD.cart
+// 1.9 m back), shown while the horse is out with it (trade.js); sacks and crates on the bed while it carries goods.
+function makeCart(r) {
+  const P = MATS.plain, wood = 0x9a7a54, dark = 0x6a5040;
+  const cart = new THREE.Group();
+  cart.add(new THREE.Mesh(geo((K) => {
+    for (const x of [-0.42, 0.42]) K.box(P, 0.07, 0.07, 2.7, x, 0.98, -0.8, { rx: 0.05, color: dark }); // shafts
+    K.box(P, 1.4, 0.1, 1.9, 0, 0.78, -3.0, { color: wood }); // bed
+    for (const x of [-0.7, 0.7]) K.box(P, 0.06, 0.32, 1.9, x, 0.98, -3.0, { color: 0x8a6a48 }); // side boards
+    K.box(P, 1.4, 0.32, 0.06, 0, 0.98, -3.95, { color: 0x8a6a48 }); // tailboard
+    K.box(P, 1.3, 0.08, 0.38, 0, 1.02, -1.98, { color: dark }); // bench
+    for (const x of [-0.5, 0.5]) K.box(P, 0.08, 0.3, 0.08, x, 0.86, -1.98, { color: dark });
+    K.box(P, 1.5, 0.06, 0.06, 0, 0.55, -3.0, { color: dark }); // axle
+  }), BODY));
+  r.wheels = [-0.82, 0.82].map((x) => {
+    const w = new THREE.Mesh(geo((K) => {
+      K.cyl(P, WHEEL_R, WHEEL_R, 0.07, 12, 0, 0, 0, { rz: Math.PI / 2, color: dark });
+      for (let i = 0; i < 3; i++) K.box(P, 0.05, WHEEL_R * 1.9, 0.05, 0, 0, 0, { rx: (i * Math.PI) / 3, color: 0xb09070 }); // spokes
+    }), BODY);
+    w.position.set(x, WHEEL_R, -3.0);
+    cart.add(w);
+    return w;
+  });
+  r.goods = new THREE.Mesh(geo((K) => {
+    for (const [x, z] of [[-0.35, -2.5], [0.3, -2.7], [-0.25, -3.5]]) K.ball(P, 0.3, x, 1.08, z, { sy: 0.8, color: 0xc8b088, detail: 1 }); // sacks
+    for (const [x, z] of [[0.3, -3.4], [0.05, -3.0]]) K.box(P, 0.5, 0.42, 0.5, x, 1.05, z, { color: 0x9a7a50 }); // crates
+  }), BODY);
+  cart.add(r.goods);
+  cart.traverse((o) => { o.castShadow = true; });
+  r.body.add(cart);
+  return cart;
 }
 
 // Ox: a heavy grey beast with a yoke, grey so it never reads as a (white or brown) cow; the plough behind it shows while it is at the plough (it walks 2.4 ahead of the farmer).
@@ -475,7 +510,7 @@ class VillageFolk {
     T.cx = 0.03 + V.lean;
     if (moving) gait(T, f.phase, A, V.arm, sp);
     else idle(T, t, f.seed);
-    switch (v.mount?.out === 'ride' ? 'ride' : v.anim) {
+    switch (v.mount?.out === 'ride' ? 'ride' : v.mount?.out === 'cart' ? 'drive' : v.anim) {
       case 'chop': case 'pick': {
         // u: 0 = impact, 1 = wound up overhead; slow wind-up, fast strike, held follow-through
         const c = (t * 1.1) % 1;
@@ -592,6 +627,11 @@ class VillageFolk {
         T.cx = 0.12 + 0.06 * c; T.nx = -0.05; T.br = 0;
         break;
       }
+      case 'drive': // on the cart bench, feet on the front board, reins in both hands
+        Object.assign(T, { sit: 1, tl: -1.45, tr: -1.45, tlz: -0.1, trz: 0.1, kl: 1.25, kr: 1.25, fl: 0, fr: 0, hy: 0, cy: 0, hr: 0, cr: 0, px: 0 });
+        T.al = T.ar = -0.85; T.el = T.er = -0.7; T.alz = 0.12; T.arz = -0.12;
+        T.cx = 0.1 + (moving ? 0.03 * Math.sin(t * 9) : 0); T.nx = -0.05; T.br = 0;
+        break;
       case 'plow': // hands on the plough handles, leaning into the furrow
         T.al = T.ar = -0.5; T.el = T.er = -0.3; T.alz = 0.25; T.arz = -0.25; T.cx += 0.25; T.nx = 0.2;
         break;
@@ -687,6 +727,7 @@ class VillageFolk {
       p.y += 2.4 - SWING_ROPE * Math.cos(a) + 0.03 - sit;
     } else if (v.anim === 'seesaw') p.y += 0.49 - SEESAW_ARM * Math.sin(seesawTilt(this.sim.t)) - sit;
     else if (v.mount?.out === 'ride') p.y += SADDLE - sit; // on horseback: the horse is drawn under the rider
+    else if (v.mount?.out === 'cart') p.y += CART_SEAT - sit; // on the bench of the cart the horse pulls
     else if (v.anim === 'swim') p.y = -1.3 * scale; // head and shoulders above the water (surface at y 0)
     else if (v.anim === 'fall') p.y += 0.15 * scale;
   }
@@ -750,7 +791,8 @@ class VillageFolk {
       if (r && r.young !== s.young) { this.scene.remove(r.root); r.root.traverse((o) => o.geometry?.dispose()); r = null; } // grown up: redrawn full size
       if (!r) { r = MAKE[s.kind](s); this.scene.add(r.root); this.stock.set(s.id, r); r.last = [s.x, s.z]; r.young = s.young; }
       // out with a villager (ridden, at the plough) the sim moves it with him; judge movement from its position
-      const moving = s.out ? Math.hypot(s.x - r.last[0], s.z - r.last[1]) > 0.002 : s.moving;
+      const moved = Math.hypot(s.x - r.last[0], s.z - r.last[1]);
+      const moving = s.out ? moved > 0.002 : s.moving;
       r.last[0] = s.x; r.last[1] = s.z;
       const y = sim.groundY(s.x, s.z);
       r.root.position.set(s.x, y + (moving ? Math.abs(Math.sin(sim.t * 8 + r.phase)) * 0.05 : 0), s.z);
@@ -758,11 +800,16 @@ class VillageFolk {
       // standing still: hens peck in quick dips, the others graze head down now and then (not while out working)
       r.body.rotation.x = moving || s.out ? 0 : s.kind === 'hen' ? Math.max(0, Math.sin(sim.t * 9 + r.phase * 3)) * 0.5 * (Math.sin(sim.t * 0.7 + r.phase) > 0) : Math.sin(sim.t * 0.4 + r.phase) > 0 ? 0.18 : 0;
       if (r.legs) {
-        const ridden = s.out === 'ride';
+        const ridden = s.out === 'ride' || s.out === 'cart';
         if (moving) r.phase += dt * (ridden ? 15 : 6);
         r.legs.forEach((L, i) => { L.rotation.x = moving ? Math.sin(r.phase + (i % 2 ? Math.PI : 0) + (i > 1 ? 1.2 : 0)) * (ridden ? 0.7 : 0.4) : 0; });
-        r.saddle.visible = !!s.out;
+        r.saddle.visible = !!s.out && s.out !== 'cart';
         r.tether.visible = s.out === 'tether';
+      }
+      if (r.cart) {
+        r.cart.visible = s.out === 'cart';
+        r.goods.visible = s.cargo > 0;
+        if (s.out === 'cart') for (const w of r.wheels) w.rotation.x += moved / WHEEL_R;
       }
       if (r.plough) r.plough.visible = s.out === 'plow';
     }

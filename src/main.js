@@ -117,8 +117,12 @@ function seasonCurves(s) {
 
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
 // dev-only hook for visual checks; found() sends settlers out of the largest village now; select(i) picks village i
-// and resolves when the camera has flown there (true) or the flight was cut short (false)
-if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose, select: (i) => ui.select(i), flying: () => !!flight };
+// and resolves when the camera has flown there (true) or the flight was cut short (false); cart() sends a horse cart
+// from the first village that can now (market, stable, free horse, something wanted elsewhere), or returns one out
+if (import.meta.env.DEV) window.__view = {
+  camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose,
+  select: (i) => ui.select(i), flying: () => !!flight, cart: () => sim.villages.reduce((c, v) => c || v.cart || v.sendCart(true), null),
+};
 
 // Dev camera poses for render cost checks (renderer.info): start = the opening view, overview = the map centre from
 // the farthest zoom, forest = low across the densest wood, looking away from the first site.
