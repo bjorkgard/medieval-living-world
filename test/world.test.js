@@ -1,9 +1,9 @@
-// World / Village split: one world, one village, and the same seed plays out as it did before the split.
+// World / Village split: one world, one village to start with, and a seed plays out the same every time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, World, Village, DAY } from '../src/sim/sim.js';
 
-test('the world holds exactly one village', () => {
+test('the world starts with exactly one village', () => {
   const w = createSimulation(12345);
   assert.ok(w instanceof World);
   assert.equal(w.villages.length, 1);
@@ -11,9 +11,12 @@ test('the world holds exactly one village', () => {
   assert.equal(w.villages[0].world, w);
 });
 
-// Numbers recorded from main at 7a15797 (before the split): createSimulation(12345), 3 days at dt 0.1.
-test('seed 12345 plays out as before the split for 3 days', () => {
+// Numbers re-recorded for the 1024 m map (brief 03): createSimulation(12345), 3 days at dt 0.1. The map, site, entry,
+// trees, quarries and deer are new; the first 3 days of the camp play out as they did on the 512 m map.
+test('seed 12345 plays out as recorded for 3 days', () => {
   const w = createSimulation(12345), v = w.villages[0];
+  assert.deepEqual([w.site.x, w.site.z, w.entry.x, w.entry.z], [68, 128, 508, 127]);
+  assert.deepEqual([w.trees.length, w.quarries.length, w.deer.length, v.name], [22672, 16, 45, 'Stonehurst']);
   for (let i = 0; i < Math.round((3 * DAY) / 0.1); i++) w.update(0.1);
   assert.equal(v.villagers.length, 2);
   assert.deepEqual(v.buildings.map((b) => b.type), ['tent', 'stockpile', 'sawpit']);

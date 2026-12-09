@@ -7,6 +7,8 @@
 // sim seconds, pauses and lets the camera director fly there; wedding does the same for a wedding feast.
 // event:fire@ruin makes that fire too fierce to put out, so the shot shows the burnt ruin. stocks starts a robber
 // event and runs on until he stands muddy in the stocks by day, then lets the director look at him.
+// --found sends settlers out once the first village has 8 villagers and its store can spare their kit (run on in
+// the page), runs on until the new village has its camp, then does the timed run with both villages.
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +19,7 @@ const MIN = +arg('--minutes', 15);
 const SHOTS = arg('--shots', '');
 const ADVANCE = +arg('--advance', 0);
 const FOCUS = arg('--focus', '').split(',').filter(Boolean);
+const FOUND = process.argv.includes('--found');
 const CHROME = arg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const PORT = 5199, DBG = 9339;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -76,6 +79,19 @@ async function main() {
   };
   await shot('00-start');
   if (ADVANCE) console.log('advanced to t =', await evalJS(`(() => { const s = window.__view.sim; for (let i = 0; i < ${ADVANCE} / 0.1; i++) s.update(0.1); return Math.round(s.t); })()`));
+  if (FOUND) {
+    const r = JSON.parse(await evalJS(`(() => {
+      const { sim: w, village: v } = window.__view;
+      let ok = false, i = 0;
+      for (; i < 400000 && !ok; i++) { if (v.villagers.length >= 8 && i % 560 === 0) ok = window.__view.found(); if (!ok) w.update(0.1); }
+      for (; i < 800000 && ok && w.villages.length < 2; i++) w.update(0.1);
+      const n = w.villages[1];
+      return JSON.stringify({ sent: ok, villages: w.villages.length, day: w.dayIndex(), camp: n ? n.buildings.map((b) => b.type) : null,
+        log: w.villages.flatMap((x) => x.log).filter((e) => /found|make camp/.test(e.msg)).map((e) => e.msg) });
+    })()`) || '{}');
+    console.log('found:', JSON.stringify(r));
+    if (!(r.villages >= 2 && r.camp?.includes('tent') && r.camp?.includes('stockpile'))) errors.push('FOUND no new village with a camp');
+  }
   await evalJS(`document.querySelector('button[data-speed="5"]').click()`);
   const t0 = Date.now();
   let fpsSamples = [];
@@ -102,11 +118,11 @@ async function main() {
         const at = await evalJS(`(() => {
           const { village: s, setSpeed } = window.__view;
           s.nextEventT = Infinity; // only the event asked for
-          for (let i = 0; i < 20000 && s.event; i++) s.update(0.1);
+          for (let i = 0; i < 20000 && s.event; i++) s.world.update(0.1);
           if (${kind === 'stocks'}) {
             let ok = !!s.pillory; // the robber already in the stocks, else a new one
-            for (let i = 0; i < 30000 && !ok; i++) { ok = s.startEvent('robber'); if (!ok) s.update(0.1); }
-            for (let i = 0; i < 60000 && ok && (s.event || s.pillory) && !(s.pillory?.dirt >= 0.25 && s.pillory.throws.length && !s.isNight()); i++) s.update(0.1);
+            for (let i = 0; i < 30000 && !ok; i++) { ok = s.startEvent('robber'); if (!ok) s.world.update(0.1); }
+            for (let i = 0; i < 60000 && ok && (s.event || s.pillory) && !(s.pillory?.dirt >= 0.25 && s.pillory.throws.length && !s.isNight()); i++) s.world.update(0.1);
             if (!s.pillory || s.pillory.phase !== 'locked') return false;
             s.pillory.look = s.t + 1e6; // keep the camera on him for the shot
           } else if (${kind === 'wedding'}) {
@@ -115,17 +131,17 @@ async function main() {
               const w = s.wedding, f = s.dayFrac();
               ok = !!w && w.day === s.dayIndex() && f > 0.55 && f < 0.7;
               if (!ok && f > 0.25 && f < 0.4 && !(w && w.day === s.dayIndex())) s.matchmake(1);
-              if (!ok) s.update(0.1);
+              if (!ok) s.world.update(0.1);
             }
             if (!ok) return false;
           } else {
             let ok = false;
-            for (let i = 0; i < 30000 && !ok; i++) { ok = s.startEvent('${kind}'); if (!ok) s.update(0.1); }
+            for (let i = 0; i < 30000 && !ok; i++) { ok = s.startEvent('${kind}'); if (!ok) s.world.update(0.1); }
             if (!ok) return false;
             const e = s.event;
             if (e.kind === 'fire' && '${phase}' === 'ruin') e.fierce = true;
-            for (let i = 0; i < 20000 && s.event === e && ${phase ? `e.phase !== '${phase}'` : 'false'}; i++) s.update(0.1);
-            for (let i = 0; i < ${(+extra || 0) * 10} && s.event === e; i++) s.update(0.1);
+            for (let i = 0; i < 20000 && s.event === e && ${phase ? `e.phase !== '${phase}'` : 'false'}; i++) s.world.update(0.1);
+            for (let i = 0; i < ${(+extra || 0) * 10} && s.event === e; i++) s.world.update(0.1);
             if (s.event !== e) return false;
             if (e.kind === 'comet') Object.assign(s.weather, { kind: 'clear', cloud: 0.1, precip: 0, target: { cloud: 0.1, precip: 0 } }); // a clear night for the shot
           }
@@ -149,7 +165,7 @@ async function main() {
         const at = await evalJS(`(() => {
           const { village: s, camera, controls, setSpeed } = window.__view;
           let o = null;
-          for (let i = 0; i < 20000; i++) { if (!s.isNight() && s.dayFrac() > 0.3 && (o = ${PICK[type]})) break; s.update(0.1); }
+          for (let i = 0; i < 20000; i++) { if (!s.isNight() && s.dayFrac() > 0.3 && (o = ${PICK[type]})) break; s.world.update(0.1); }
           if (!o) return false;
           setSpeed(0);
           const y = s.groundY(o.x, o.z);

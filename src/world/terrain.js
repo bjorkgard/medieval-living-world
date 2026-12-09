@@ -2,8 +2,8 @@
 import { createNoise2D } from 'simplex-noise';
 import { clamp, lerp, smoothstep } from '../core/rng.js';
 
-export const SIZE = 512; // metres per side
-export const N = 256; // cells per side (sim / road grid)
+export const SIZE = 1024; // metres per side
+export const N = 512; // cells per side (sim / road grid)
 export const CELL = SIZE / N; // 2 m
 export const HALF = SIZE / 2;
 export const VN = N + 1; // height vertices per side
@@ -29,7 +29,7 @@ export class Terrain {
     this.nD = createNoise2D(rng);
     const a = rng() * Math.PI * 2;
     this.oceanDir = [Math.cos(a), Math.sin(a)];
-    this.coastDist = 125 + rng() * 35;
+    this.coastDist = 250 + rng() * 70;
     this.heights = new Float32Array(VN * VN);
     for (let j = 0; j < VN; j++)
       for (let i = 0; i < VN; i++) this.heights[j * VN + i] = this.baseHeight(i * CELL - HALF, j * CELL - HALF);
@@ -49,7 +49,8 @@ export class Terrain {
 
   baseHeight(x, z) {
     const d = this.coastD(x, z);
-    const inland = smoothstep(0, 280, d);
+    // mountains rise inland, but only where the broad massif noise allows: the far interior keeps lowland valleys
+    const inland = smoothstep(0, 280, d) * smoothstep(-0.25, 0.45, this.nD(x / 420 + 5.2, z / 420 - 1.7));
     const hills = fbm(this.nA, x / 170, z / 170, 5) * 0.5 + 0.5;
     const ridge = 1 - Math.abs(fbm(this.nB, x / 130, z / 130, 4));
     const meadow = smoothstep(0.15, 0.6, this.nC(x / 260 + 9.1, z / 260 - 3.7) * 0.5 + 0.5);
@@ -64,9 +65,9 @@ export class Terrain {
   }
 
   makeLakes(rng) {
-    const count = 1 + Math.floor(rng() * 3);
-    for (let tries = 0; tries < 400 && this.lakes.length < count; tries++) {
-      const x = (rng() - 0.5) * 380, z = (rng() - 0.5) * 380;
+    const count = 3 + Math.floor(rng() * 4);
+    for (let tries = 0; tries < 800 && this.lakes.length < count; tries++) {
+      const x = (rng() - 0.5) * (SIZE - 132), z = (rng() - 0.5) * (SIZE - 132);
       const r = 16 + rng() * 18;
       if (this.coastD(x, z) < 90 + r) continue;
       if (this.lakes.some((l) => Math.hypot(l.x - x, l.z - z) < (l.r + r) * 2.6)) continue;
@@ -92,7 +93,7 @@ export class Terrain {
     let x = l.x, z = l.z;
     const pts = [[x, z]];
     const off = rng() * 100;
-    for (let s = 0; s < 220; s++) {
+    for (let s = 0; s < 440; s++) {
       const ang = desired + this.nB(s * 0.035 + off, 5.3) * 1.15;
       x += Math.cos(ang) * 4;
       z += Math.sin(ang) * 4;

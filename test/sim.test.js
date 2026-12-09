@@ -6,6 +6,7 @@ import { createSimulation, SEASON, DAY, abortTask } from '../src/sim/sim.js';
 import { updateVillager, crewPoint } from '../src/sim/villagers.js';
 import { TRADE_CAP, SHOP_CAP, YEAR, JOB_LABEL, HERDS, stageOf } from '../src/sim/defs.js';
 import { spawnStock } from '../src/sim/animals.js';
+import { N } from '../src/world/terrain.js';
 
 const SIM_SECONDS = 15 * 60 * 5; // 15 min real time at 5x
 const SEEDS = [1, 42, 1337, 2024, 90210, 777];
@@ -17,7 +18,7 @@ for (const seed of SEEDS) {
     const seasons = new Set([startSeason]);
     const dt = 0.1;
     for (let t = 0; t < SIM_SECONDS; t += dt) {
-      sim.update(dt);
+      sim.world.update(dt);
       if (Math.round(t / dt) % 50 === 0) seasons.add(sim.snapshot().season);
     }
     const w = sim.snapshot();
@@ -80,7 +81,7 @@ test('crew: a building never has more than 10 crew members', () => {
   for (let i = 0; i < 40; i++) sim.spawnVillager(e.x + (i % 7) - 3, e.z + Math.floor(i / 7) - 3, i % 2 === 0);
   let maxSeen = 0;
   for (let t = 0; t < 900; t += 0.1) {
-    sim.update(0.1);
+    sim.world.update(0.1);
     for (const b of sim.buildings) {
       assert.ok(b.crew.size <= CREW_MAX, `${b.type} crew ${b.crew.size} at t=${t.toFixed(1)}`);
       maxSeen = Math.max(maxSeen, b.crew.size);
@@ -100,7 +101,7 @@ test('crew: N builders finish a stage ~N times faster than one', () => {
 test('crew: builders skip unreachable crew spots instead of retrying them forever', () => {
   // seed 90210: the nearest free farm spot had no path, so every builder stalled on it
   const sim = createSimulation(90210).villages[0];
-  for (let t = 0; t < 6000; t += 0.1) sim.update(0.1);
+  for (let t = 0; t < 6000; t += 0.1) sim.world.update(0.1);
   const built = sim.buildings.filter((b) => b.stage === 5 && !b.initial).length;
   assert.ok(built >= 10, `>=10 buildings by 6000 s, got ${built}`);
 });
@@ -148,7 +149,7 @@ function tradeRun(seed) {
   const dt = 0.1;
   for (let i = 1; i <= TRADE_SECONDS / dt; i++) {
     const before = { ...sim.res };
-    sim.update(dt);
+    sim.world.update(dt);
     if (i === 9000 / dt) r.popAt9000 = sim.villagers.length;
     for (const k of Object.keys(r.made)) if (sim.res[k] > before[k]) r.made[k]++;
     for (const k of GOODS) r.max[k] = Math.max(r.max[k] ?? 0, sim.res[k]);
@@ -262,7 +263,7 @@ for (const seed of TRADE_SEEDS) {
     let open = 0; // seconds since the stable was complete in which a ride is allowed (not winter, no hunger, food in stock)
     let rode = false;
     for (let t = 0; t < 20000 && !rode && open < SEASON; t += dt) {
-      sim.update(dt);
+      sim.world.update(dt);
       if (sim.complete('stable') && sim.seasonIndex() !== 3 && !sim.hunger && sim.res.food >= sim.villagers.length * 1.5) open += dt;
       rode = sim.villagers.some((v) => v.task?.ride === 'leisure' && v.mount?.out === 'ride');
     }
@@ -342,7 +343,8 @@ test('trades: buying at a shop moves its stock into the food store', () => {
   v.job = 'none';
   sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.6; // afternoon
   const food0 = sim.res.food;
-  for (let i = 0; i < 20000 && !sim.sales; i++) updateVillager(sim, v, 0.05);
+  // the clock stands still, so he may roll for his daily errand again after each task
+  for (let i = 0; i < 20000 && !sim.sales; i++) { if (!v.task) v.shopDay = -1; updateVillager(sim, v, 0.05); }
   assert.ok(sim.sales > 0, 'a purchase happened');
   assert.equal(shop.stock, 10 - sim.sales, 'stock went down by the amount sold');
   assert.equal(sim.res.food, food0 + sim.sales, 'food store went up by the same amount');
@@ -365,7 +367,7 @@ test('trades: a walled-in work spot does not stop the tanner', () => {
   const b = sim.addBuilding('tannery', p.x, p.z, p.rot, 5);
   const [sx, sz] = sim.toWorld(b, b.w / 2 + 1.2, 1.3); // the vat spot in tannerTask
   const k = sim.terrain.cellOf(sx, sz);
-  for (const dk of [-257, -256, -255, -1, 1, 255, 256, 257]) sim.occ[k + dk] = b.id;
+  for (const dk of [-N - 1, -N, -N + 1, -1, 1, N - 1, N, N + 1]) sim.occ[k + dk] = b.id;
   sim.occ[k] = 0;
   assert.equal(sim.findPath(...sim.doorOf(b), sx, sz), null, 'vat spot is unreachable');
   [v.x, v.z] = sim.doorOf(b);
@@ -499,7 +501,7 @@ test('horses: the stable completes with its starting horses grazing in the paddo
   const horses = sim.livestock.filter((a) => a.kind === 'horse');
   assert.equal(horses.length, HERDS.stable.start);
   assert.equal(stable.herd, HERDS.stable.start);
-  for (let i = 0; i < 600; i++) sim.update(0.1);
+  for (let i = 0; i < 600; i++) sim.world.update(0.1);
   assert.ok(atHome(sim, horses), 'horses stay in the paddock');
   assert.equal(HERDS.stable.keep, 0, 'horses are never slaughtered');
 });
@@ -678,7 +680,10 @@ test('paths: a villager whose home door is walled in does not search the whole m
   h.occupants.push(v.id); v.home = h.id;
   const [dx, dz] = sim.doorOf(h);
   const k = sim.terrain.cellOf(dx, dz);
-  for (const dk of [-512, -511, -510, -509, -508, -257, -256, -255, -1, 1, 255, 256, 257, 508, 509, 510, 511, 512, -2, 2, -258, -254, 254, 258]) sim.occ[k + dk] = h.id; // a ring of wall round the door cell
+  // a ring of wall round the door cell, as [row, column] steps
+  const ring = [[-2, 0], [-2, 1], [-2, 2], [-2, 3], [-2, 4], [-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1],
+    [2, -4], [2, -3], [2, -2], [2, -1], [2, 0], [0, -2], [0, 2], [-1, -2], [-1, 2], [1, -2], [1, 2]];
+  for (const [r, c] of ring) sim.occ[k + r * N + c] = h.id;
   sim.occ[k] = 0;
   assert.equal(sim.findPath(sim.site.x, sim.site.z, dx, dz), null, 'door is unreachable');
   sim.t = Math.floor(sim.t / DAY) * DAY + DAY * 0.9; // night: he wants to go home
@@ -793,7 +798,7 @@ test('family: villagers age through baby, child, teen, adult and elder; only adu
   baby.age = 0.4995; child.age = 1; teen.age = 3; elder.age = 14;
   assert.deepEqual([baby, child, teen, elder, sim.villagers[0]].map((v) => stageOf(v.age)), ['baby', 'child', 'teen', 'elder', 'adult']);
   const age0 = sim.villagers[0].age;
-  for (let i = 0; i < 20; i++) sim.update(0.1);
+  for (let i = 0; i < 20; i++) sim.world.update(0.1);
   assert.ok(Math.abs(sim.villagers[0].age - age0 - 2 / YEAR) < 1e-6, 'age advances by dt / YEAR');
   assert.equal(stageOf(baby.age), 'child', 'the baby grew into a child');
   const p = sim.findPlot('house');
@@ -801,7 +806,7 @@ test('family: villagers age through baby, child, teen, adult and elder; only adu
   sim.assignJobs();
   for (const v of [child, teen, elder]) assert.ok(!JOB_LABEL[v.job], `${stageOf(v.age)} has no job (${v.job})`);
   for (const v of sim.villagers.slice(0, 4)) assert.ok(JOB_LABEL[v.job], `adult has a job (${v.job})`);
-  for (let i = 0; i < 600; i++) sim.update(0.1);
+  for (let i = 0; i < 600; i++) sim.world.update(0.1);
   for (const b of sim.buildings) for (const id of b.crew.keys()) assert.ok(![child, teen, elder].some((v) => v.id === id), 'no child or elder in a crew');
 });
 

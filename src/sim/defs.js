@@ -60,7 +60,7 @@ export const DEFS = {
   playfield: { label: 'Playfield', w: 9, d: 7, stages: [[], S(0, 1, 1), S(0, 1), []], work: 2, site: 'center', walk: true },
   graveyard: { label: 'Graveyard', w: 8, d: 6, site: 'grave', walk: true },
 };
-export const MAX_POP = 90; // births and arrivals both stop here
+export const MAX_POP = 90; // births and arrivals both stop here; settlers leave at 90% of it to found a village
 
 // Ages in sim years: baby stays indoors, children and teens play, adults work, elders rest and die from 15 (certain by 18).
 export const AGE = { CHILD: 0.5, TEEN: 2.5, ADULT: 4, ELDER: 13, OLD: 15, MAX: 18 };
@@ -95,6 +95,7 @@ export const MILESTONES = Object.entries(DEFS).filter(([, d]) => d.minPop).map((
 
 export const NAMES_M = ['William', 'John', 'Thomas', 'Richard', 'Robert', 'Walter', 'Hugh', 'Roger', 'Ralph', 'Henry', 'Geoffrey', 'Simon', 'Gilbert', 'Adam', 'Nicholas', 'Peter', 'Stephen', 'Edmund', 'Alan', 'Osbert', 'Godwin', 'Baldwin', 'Reginald', 'Martin', 'Bartholomew', 'Edward', 'Alfred', 'Lambert', 'Miles', 'Giles'];
 export const NAMES_F = ['Alice', 'Agnes', 'Matilda', 'Emma', 'Joan', 'Isabel', 'Margery', 'Edith', 'Maud', 'Cecily', 'Beatrice', 'Rose', 'Juliana', 'Avice', 'Eleanor', 'Mabel', 'Sibyl', 'Lettice', 'Katherine', 'Christina', 'Gunhild', 'Isolda', 'Amice', 'Hawise', 'Alison'];
+export const VILLAGE_NAMES = ['Ashford', 'Brookby', 'Thornbury', 'Oakham', 'Coldwick', 'Hartley', 'Elmstead', 'Wolfdale', 'Birchfield', 'Millthorpe', 'Foxmere', 'Stonehurst'];
 
 export const JOB_LABEL = {
   builder: 'builder', woodcutter: 'woodcutter', sawyer: 'sawyer', quarrier: 'quarrier', fisher: 'fisher',

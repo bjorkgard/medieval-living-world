@@ -1,14 +1,33 @@
-// Instanced forests (pine/birch/oak, chunked for culling), stumps, felled logs, bushes, rocks,
-// flowers, grass tufts around the camera and a far-forest band to the horizon.
+// Instanced forests (pine/birch/oak: full detail near the camera, low-poly beyond), stumps, felled logs, bushes,
+// rocks, flowers, grass tufts around the camera and a far-forest band to the horizon.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TREE_PINE, TREE_BIRCH, TREE_OAK } from '../world/worldgen.js';
-import { HALF, N } from '../world/terrain.js';
+import { HALF, N, SIZE } from '../world/terrain.js';
 import { mulberry32, hash2 } from '../core/rng.js';
 import { patch, depthFor, G } from './env.js';
 
-const CH = 128; // chunk size (m)
-const CN = 512 / CH;
+const AREA = (SIZE / 512) ** 2; // rocks, bushes and flowers keep their density per m² from the 512 m map
+
+// Tree LOD: full detail within NEAR_IN m of the camera, kept out to NEAR_OUT (hysteresis), a low-poly copy beyond.
+// Re-sorted when the camera has moved STEP m, so NEAR_IN carries STEP on top of the 120 m that must never change.
+const STEP = 8;
+export const NEAR_IN = 120 + STEP, NEAR_OUT = 145;
+export const SMALL_R = 110; // flowers, bushes and small rocks are drawn only this near the camera
+const HIDE = new THREE.Matrix4().makeScale(0, 0, 0).elements;
+
+// Indices of points bucketed on a GRID m grid, so a re-sort only visits what lies near the camera.
+const GRID = 64, GN = SIZE / GRID;
+const cellOf = (v) => Math.min(GN - 1, Math.max(0, Math.floor((v + HALF) / GRID)));
+function bucket(list, xz) {
+  const b = Array.from({ length: GN * GN }, () => []);
+  list.forEach((e, i) => { const [x, z] = xz(e); b[cellOf(z) * GN + cellOf(x)].push(i); });
+  return b;
+}
+function within(b, x, z, r, fn) {
+  for (let j = cellOf(z - r), j1 = cellOf(z + r); j <= j1; j++)
+    for (let i = cellOf(x - r), i1 = cellOf(x + r); i <= i1; i++) for (const k of b[j * GN + i]) fn(k);
+}
 
 function colorize(geo, fn) {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -116,6 +135,20 @@ function oakGeos(rng) {
   return { trunk: mergeGeometries(parts.map(clean)), crown: mergeGeometries(blobs.map(clean)) };
 }
 
+// Low-poly stand-ins past NEAR_IN (12-18 triangles): the same outline and colours. Crowns pivot on their centre so
+// leaves fall in winter; birch and oak keep a bare trunk, a pine's is hidden under its crown.
+function lowGeos() {
+  const green = (r, g, b, y0, h) => (c, x, y) => { const s = 0.6 + ((y - y0) / h) * 0.5; c.setRGB(r * s, g * s, b * s); };
+  const pine = mergeGeometries([[1.5, 2.25, 3.8], [4.2, 1.5, 4.2]].map(([y, r, h]) => clean(colorize(new THREE.ConeGeometry(r, h, 6, 1, true).translate(0, y + h / 2, 0), green(0.10, 0.26, 0.13, 1.5, 7)))));
+  const blob = (sx, sy, y, col) => withPivot(clean(colorize(new THREE.SphereGeometry(1, 6, 2).scale(sx, sy, sx).translate(0, y, 0), col)), 0, y, 0);
+  const trunk = (r0, r1, h, col) => clean(colorize(new THREE.CylinderGeometry(r0, r1, h, 3, 1, true).translate(0, h / 2, 0), col));
+  return [
+    { crown: pine },
+    { crown: blob(1.9, 2.9, 6.4, green(0.36, 0.58, 0.2, 3.5, 5.8)), trunk: trunk(0.1, 0.17, 7.5, (c, x, y) => (y < 0.4 ? c.setRGB(0.12, 0.11, 0.1) : c.setRGB(0.86, 0.85, 0.8))) },
+    { crown: blob(4.0, 2.8, 6.0, green(0.2, 0.38, 0.12, 3.2, 5.6)), trunk: trunk(0.28, 0.48, 4.0, (c) => c.setRGB(0.26, 0.2, 0.14)) },
+  ];
+}
+
 const TYPES = [TREE_PINE, TREE_BIRCH, TREE_OAK];
 
 export class VegetationView {
@@ -132,34 +165,33 @@ export class VegetationView {
     this.crownDepth = [depthFor({ wind: 0.012 }), depthFor(birchO), depthFor(oakO)];
     this.barkMat = bark;
 
-    // chunked instancing
-    this.chunks = [];
-    const counts = new Map();
-    for (const tr of sim.trees) {
-      tr.chunk = this.chunkOf(tr.x, tr.z);
-      const key = tr.chunk * 3 + tr.type;
-      tr.slot = counts.get(key) || 0;
-      counts.set(key, tr.slot + 1);
-    }
-    this.meshes = new Map();
-    for (const [key, n] of counts) {
-      const type = key % 3;
-      const trunk = new THREE.InstancedMesh(this.geos[type].trunk, bark, n);
-      const crown = new THREE.InstancedMesh(this.geos[type].crown, this.crownMats[type], n);
+    // per type: full-detail trunk + crown for the trees near the camera (packed from slot 0 on each re-sort) and a
+    // low-poly copy with a fixed slot per tree (hidden while the tree is near); trunk and crown share one matrix buffer
+    const counts = [0, 0, 0];
+    for (const tr of sim.trees) { tr.farSlot = counts[tr.type]++; tr.near = false; }
+    const lows = lowGeos();
+    this.forest = TYPES.map((type) => {
+      const n = counts[type], mats = [bark, this.crownMats[type]];
+      const pair = (trunkGeo, crownGeo) => {
+        const crown = new THREE.InstancedMesh(crownGeo, mats[1], n), trunk = trunkGeo && new THREE.InstancedMesh(trunkGeo, mats[0], n);
+        if (trunk) trunk.instanceMatrix = crown.instanceMatrix;
+        for (const m of [trunk, crown]) if (m) { m.frustumCulled = false; m.receiveShadow = true; scene.add(m); }
+        return [trunk, crown];
+      };
+      const [trunk, crown] = pair(this.geos[type].trunk, this.geos[type].crown), [farTrunk, farCrown] = pair(lows[type].trunk, lows[type].crown);
+      trunk.count = crown.count = 0;
+      trunk.castShadow = crown.castShadow = true;
       crown.customDepthMaterial = this.crownDepth[type];
-      for (const m of [trunk, crown]) { m.castShadow = true; m.receiveShadow = true; scene.add(m); }
-      this.meshes.set(key, { trunk, crown });
-    }
-    this.dirtyMeshes = new Set();
+      return { trunk, crown, farTrunk, farCrown };
+    });
+    this.mat = new Float32Array(sim.trees.length * 16); // every tree's matrix, copied into whichever mesh draws it
+    this.treeCells = bucket(sim.trees, (tr) => [tr.x, tr.z]);
+    this.nearList = [];
+    this.lodStamp = 0;
+    this.lodAt = null; // camera position at the last re-sort
+    this.dirtyBufs = new Set();
     this.falling = new Set();
     for (const tr of sim.trees) this.setTree(tr);
-    for (const { trunk, crown } of this.meshes.values()) {
-      for (const m of [trunk, crown]) {
-        m.computeBoundingSphere();
-        m.boundingSphere.radius += 12;
-        m.instanceMatrix.needsUpdate = true;
-      }
-    }
 
     // stumps & felled logs (pooled)
     const stumpGeo = colorize(new THREE.CylinderGeometry(0.24, 0.3, 0.45, 8).translate(0, 0.2, 0), (c, x, y) => (y > 0.4 ? c.setRGB(0.78, 0.62, 0.42) : c.setRGB(0.3, 0.22, 0.15)));
@@ -183,13 +215,7 @@ export class VegetationView {
     this.makeFarForest(scene, rng);
   }
 
-  chunkOf(x, z) {
-    const i = Math.min(CN - 1, Math.max(0, Math.floor((x + HALF) / CH))), j = Math.min(CN - 1, Math.max(0, Math.floor((z + HALF) / CH)));
-    return j * CN + i;
-  }
-
   setTree(tr, now = 0) {
-    const m = this.meshes.get(tr.chunk * 3 + tr.type);
     const M = new THREE.Matrix4();
     const y = this.sim.terrain.heightAt(tr.x, tr.z) - 0.15;
     if (tr.state === 'standing' || tr.state === 'sapling') {
@@ -207,9 +233,63 @@ export class VegetationView {
       M.makeScale(0, 0, 0);
       this.falling.delete(tr);
     }
-    m.trunk.setMatrixAt(tr.slot, M);
-    m.crown.setMatrixAt(tr.slot, M);
-    this.dirtyMeshes.add(m);
+    M.toArray(this.mat, tr.id * 16);
+    const f = this.forest[tr.type], buf = (tr.near ? f.crown : f.farCrown).instanceMatrix, slot = tr.near ? tr.nearSlot : tr.farSlot;
+    M.toArray(buf.array, slot * 16);
+    buf.addUpdateRange(slot * 16, 16);
+    this.dirtyBufs.add(buf);
+  }
+
+  // Re-sort trees into full detail / low-poly round camera position p (only trees within NEAR_OUT can be near).
+  sortTrees(p) {
+    const T = this.sim.terrain, trees = this.sim.trees, stamp = ++this.lodStamp, next = [];
+    within(this.treeCells, p.x, p.z, NEAR_OUT, (i) => {
+      const tr = trees[i];
+      if (Math.hypot(tr.x - p.x, T.heightAt(tr.x, tr.z) - p.y, tr.z - p.z) < (tr.near ? NEAR_OUT : NEAR_IN)) { tr.lod = stamp; next.push(tr); }
+    });
+    const slot = (tr) => tr.id * 16;
+    for (const tr of this.nearList) {
+      if (tr.lod === stamp) continue;
+      tr.near = false;
+      this.forest[tr.type].farCrown.instanceMatrix.array.set(this.mat.subarray(slot(tr), slot(tr) + 16), tr.farSlot * 16);
+    }
+    const n = [0, 0, 0];
+    for (const tr of next) {
+      const f = this.forest[tr.type];
+      if (!tr.near) { tr.near = true; f.farCrown.instanceMatrix.array.set(HIDE, tr.farSlot * 16); }
+      tr.nearSlot = n[tr.type]++;
+      f.crown.instanceMatrix.array.set(this.mat.subarray(slot(tr), slot(tr) + 16), tr.nearSlot * 16);
+    }
+    this.forest.forEach((f, type) => {
+      f.trunk.count = f.crown.count = n[type];
+      for (const m of [f.crown, f.farCrown]) { m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.needsUpdate = true; this.dirtyBufs.delete(m.instanceMatrix); }
+    });
+    this.nearList = next;
+  }
+
+  // Flowers, bushes and rocks keep every matrix (and colour) and copy into their mesh only those within SMALL_R of
+  // p, plus the ones big enough to see from afar (always: entries drawn at any distance).
+  ring(mesh, list, always = () => false) {
+    mesh.frustumCulled = false;
+    const all = list.map((e, i) => i), big = all.filter((i) => always(list[i])), small = all.filter((i) => !always(list[i]));
+    return { mesh, list, big, small, all: mesh.instanceMatrix.array.slice(), col: mesh.instanceColor?.array.slice(), cells: bucket(small, (i) => list[i]) };
+  }
+
+  placeRing(r, p) {
+    const a = r.mesh.instanceMatrix.array, c = r.mesh.instanceColor?.array;
+    let n = 0;
+    const put = (i, near) => {
+      const k = i * 16;
+      if (r.all[k + 5] === 0 || (near && Math.hypot(r.all[k + 12] - p.x, r.all[k + 13] - p.y, r.all[k + 14] - p.z) > SMALL_R)) return; // cleared or out of reach
+      a.set(r.all.subarray(k, k + 16), n * 16);
+      if (c) c.set(r.col.subarray(i * 3, i * 3 + 3), n * 3);
+      n++;
+    };
+    for (const i of r.big) put(i, false);
+    within(r.cells, p.x, p.z, SMALL_R, (j) => put(r.small[j], true));
+    r.mesh.count = n;
+    r.mesh.instanceMatrix.needsUpdate = true;
+    if (c) r.mesh.instanceColor.needsUpdate = true;
   }
 
   rebuildPools() {
@@ -250,8 +330,8 @@ export class VegetationView {
     const list = [];
     const T = this.sim.terrain;
     for (const q of this.sim.quarries) for (const r of q.rocks) list.push([r.x, r.z, r.s, r.rot, r.tilt]);
-    for (let i = 0; i < 900; i++) {
-      const x = (rng() - 0.5) * 500, z = (rng() - 0.5) * 500;
+    for (let i = 0; i < 900 * AREA; i++) {
+      const x = (rng() - 0.5) * (SIZE - 12), z = (rng() - 0.5) * (SIZE - 12);
       const k = T.cellOf(x, z);
       if (k < 0 || T.water[k] || T.cellH[k] < 0.4) continue;
       if (rng() > 0.25 + T.slope[k] * 0.5) continue;
@@ -267,6 +347,7 @@ export class VegetationView {
     mesh.castShadow = mesh.receiveShadow = true;
     this.rockList = list;
     this.rocks = mesh;
+    this.rockRing = this.ring(mesh, list, (e) => e[2] > 1);
     scene.add(mesh);
   }
 
@@ -281,8 +362,8 @@ export class VegetationView {
     const geo = mergeGeometries(blobs);
     const mat = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), { wind: 0.04, autumn: ['#b04a1a', '#c89028'], spring: true, snow: true, snowMin: '0.3' });
     const T = this.sim.terrain, list = [];
-    for (let i = 0; i < 9000 && list.length < 2600; i++) {
-      const x = (rng() - 0.5) * 506, z = (rng() - 0.5) * 506;
+    for (let i = 0; i < 9000 * AREA && list.length < 2600 * AREA; i++) {
+      const x = (rng() - 0.5) * (SIZE - 6), z = (rng() - 0.5) * (SIZE - 6);
       const k = T.cellOf(x, z);
       if (k < 0 || T.water[k] || T.cellH[k] < 0.8 || T.slope[k] > 1.4) continue;
       const f = T.forest[k];
@@ -292,6 +373,7 @@ export class VegetationView {
     }
     this.bushList = list;
     this.bushes = this.placeList(geo, mat, list, true, scene);
+    this.bushRing = this.ring(this.bushes, list);
   }
 
   makeFlowers(scene, rng) {
@@ -306,8 +388,8 @@ export class VegetationView {
     };
     const T = this.sim.terrain, list = [];
     const palette = [[1, 0.85, 0.2], [1, 1, 0.95], [0.75, 0.4, 0.9], [0.95, 0.25, 0.2], [0.35, 0.5, 1]];
-    for (let i = 0; i < 40000 && list.length < 9000; i++) {
-      const cx = (rng() - 0.5) * 500, cz = (rng() - 0.5) * 500;
+    for (let i = 0; i < 40000 * AREA && list.length < 9000 * AREA; i++) {
+      const cx = (rng() - 0.5) * (SIZE - 12), cz = (rng() - 0.5) * (SIZE - 12);
       const k = T.cellOf(cx, cz);
       if (k < 0 || T.water[k] || T.cellH[k] < 1 || T.forest[k] > -0.03 || T.slope[k] > 1) continue;
       const col = palette[Math.floor(rng() * palette.length)];
@@ -315,6 +397,7 @@ export class VegetationView {
     }
     this.flowerList = list;
     this.flowers = this.placeList(geo, mat, list, false, scene);
+    this.flowerRing = this.ring(this.flowers, list);
   }
 
   placeList(geo, mat, list, shadow, scene) {
@@ -333,14 +416,11 @@ export class VegetationView {
 
   // hide small vegetation under a new building / field
   clearArea(x0, z0, x1, z1) {
-    const M = new THREE.Matrix4().makeScale(0, 0, 0);
-    for (const [list, mesh] of [[this.bushList, this.bushes], [this.flowerList, this.flowers], [this.rockList, this.rocks]]) {
-      let hit = false;
-      list.forEach((e, i) => {
-        if (mesh === this.rocks && e[2] > 1) return;
-        if (e[0] > x0 && e[0] < x1 && e[1] > z0 && e[1] < z1) { mesh.setMatrixAt(i, M); hit = true; }
+    for (const r of [this.bushRing, this.flowerRing, this.rockRing]) {
+      r.list.forEach((e, i) => {
+        if (r === this.rockRing && e[2] > 1) return;
+        if (e[0] > x0 && e[0] < x1 && e[1] > z0 && e[1] < z1) { r.all.set(HIDE, i * 16); this.lodAt = null; } // re-placed next update
       });
-      if (hit) mesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -408,16 +488,16 @@ export class VegetationView {
   }
 
   makeFarForest(scene, rng) {
-    const g = colorize(new THREE.ConeGeometry(2.6, 9, 6).translate(0, 4.5, 0), (c, x, y) => c.setRGB(0.07 + y * 0.006, 0.17 + y * 0.012, 0.09));
+    const g = colorize(new THREE.ConeGeometry(2.6, 9, 6, 1, true).translate(0, 4.5, 0), (c, x, y) => c.setRGB(0.07 + y * 0.006, 0.17 + y * 0.012, 0.09));
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const T = this.sim.terrain, list = [];
     for (let i = 0; i < 60000 && list.length < 16000; i++) {
-      const x = (rng() - 0.5) * 1700, z = (rng() - 0.5) * 1700;
+      const x = (rng() - 0.5) * (SIZE + 1200), z = (rng() - 0.5) * (SIZE + 1200); // a 600 m band round the map
       if (Math.abs(x) < HALF && Math.abs(z) < HALF) continue;
       const f = T.forestAt(x, z) + 0.1;
       if (f < 0.08) continue;
       const far = Math.max(Math.abs(x), Math.abs(z));
-      const h = T.baseHeight(x, z) * (1 + Math.max(0, far - 400) / 600);
+      const h = T.baseHeight(x, z) * (1 + Math.max(0, far - HALF - 144) / 600);
       if (h < 1.2) continue;
       list.push([x, z, h, 0.8 + rng() * 0.6]);
     }
@@ -427,7 +507,7 @@ export class VegetationView {
     scene.add(mesh);
   }
 
-  update(dt, camTarget) {
+  update(dt, camTarget, camPos) {
     const sim = this.sim;
     let pools = false;
     if (sim.dirtyTrees.size) {
@@ -436,8 +516,18 @@ export class VegetationView {
       pools = true;
     }
     for (const tr of this.falling) this.setTree(tr, sim.t);
-    for (const m of this.dirtyMeshes) { m.trunk.instanceMatrix.needsUpdate = true; m.crown.instanceMatrix.needsUpdate = true; }
-    this.dirtyMeshes.clear();
+    if (!this.lodAt || this.lodAt.distanceTo(camPos) > STEP) {
+      (this.lodAt ??= new THREE.Vector3()).copy(camPos);
+      this.sortTrees(camPos);
+      this.placeRing(this.bushRing, camPos);
+      this.placeRing(this.flowerRing, camPos);
+      this.placeRing(this.rockRing, camPos);
+    }
+    for (const b of this.dirtyBufs) {
+      if (b.updateRanges.length > 32) b.clearUpdateRanges(); // many trees at once: one whole upload
+      b.needsUpdate = true;
+    }
+    this.dirtyBufs.clear();
     if (pools) this.rebuildPools();
     if (!this.grassCenter || Math.hypot(camTarget.x - this.grassCenter.x, camTarget.z - this.grassCenter.z) > 10 || this.grassDirty) {
       this.grassCenter = { x: camTarget.x, z: camTarget.z };

@@ -5,6 +5,7 @@ import { createSimulation } from './sim/sim.js';
 import { SEASON, DAY } from './sim/defs.js';
 import { smoothstep, clamp } from './core/rng.js';
 import { G } from './render/env.js';
+import { HALF } from './world/terrain.js';
 import { makeTextures } from './render/textures.js';
 import { initMaterials, updateMaterials } from './render/kit.js';
 import { SkyView } from './render/sky.js';
@@ -50,8 +51,11 @@ const events = new EventsView(scene, sim, effects);
 const site = sim.site;
 const g = sim.waterGrad(site.x, site.z);
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(site.x + g[0] * 6, sim.terrain.heightAt(site.x, site.z), site.z + g[1] * 6);
-camera.position.set(site.x - g[0] * 48 + g[1] * 22, site.y + 30, site.z - g[1] * 48 - g[0] * 22);
+function startPose() {
+  controls.target.set(site.x + g[0] * 6, sim.terrain.heightAt(site.x, site.z), site.z + g[1] * 6);
+  camera.position.set(site.x - g[0] * 48 + g[1] * 22, site.y + 30, site.z - g[1] * 48 - g[0] * 22);
+}
+startPose();
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.minDistance = 6;
@@ -99,7 +103,30 @@ function seasonCurves(s) {
 }
 
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
-if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s) }; // dev-only hook for visual checks
+// dev-only hook for visual checks; found() sends settlers out of the largest village now
+if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose };
+
+// Dev camera poses for render cost checks (renderer.info): start = the opening view, overview = the map centre from
+// the farthest zoom, forest = low across the densest wood, looking away from the first site.
+function pose(name) {
+  userKey = sim.focus()?.key ?? null; // keep the director off
+  if (name === 'start') startPose();
+  else if (name === 'overview') {
+    controls.target.set(0, Math.max(0, sim.terrain.heightAt(0, 0)), 0);
+    camera.position.set(0, 360, 216);
+  } else if (name === 'forest') {
+    let best = null, most = -1;
+    for (let i = 0; i < sim.trees.length; i += 20) {
+      const tr = sim.trees[i], n = sim.treesNear(tr.x, tr.z, 25).length;
+      if (n > most) { most = n; best = tr; }
+    }
+    const dx = best.x - site.x, dz = best.z - site.z, d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
+    const cx = best.x - ux * 40, cz = best.z - uz * 40;
+    controls.target.set(best.x + ux * 60, sim.groundY(best.x + ux * 60, best.z + uz * 60) + 3, best.z + uz * 60);
+    camera.position.set(cx, Math.max(0, sim.groundY(cx, cz)) + 6, cz);
+  } else throw new Error('unknown pose ' + name);
+  controls.update();
+}
 
 // Camera director: flies to a village event (or the wedding feast) at a closer zoom and follows it. Grabbing the
 // controls hands the camera back until the next event; the camera stays where it is when the event ends.
@@ -179,8 +206,8 @@ function frame(now) {
   controls.update();
   // keep the camera above ground and the target on the map
   const t = controls.target;
-  t.x = clamp(t.x, -235, 235);
-  t.z = clamp(t.z, -235, 235);
+  t.x = clamp(t.x, -HALF + 21, HALF - 21);
+  t.z = clamp(t.z, -HALF + 21, HALF - 21);
   t.y += (Math.max(0, sim.terrain.heightAt(t.x, t.z)) - t.y) * Math.min(1, dt * 4);
   const minY = Math.max(sim.groundY(camera.position.x, camera.position.z), 0) + 2.2;
   if (camera.position.y < minY) camera.position.y = minY;
@@ -194,7 +221,7 @@ function frame(now) {
   vegetation.grassUniforms.uGrassA.value.copy(terrain.uniforms.uGrassA.value);
   vegetation.grassUniforms.uGrassB.value.copy(terrain.uniforms.uGrassB.value);
   buildings.update(dt, time);
-  vegetation.update(dt, t);
+  vegetation.update(dt, t, camera.position);
   villagers.update(dt, camera);
   fields.update();
   events.update(time);

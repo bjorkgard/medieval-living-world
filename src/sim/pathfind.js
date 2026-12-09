@@ -1,4 +1,4 @@
-// A* on the 256x256 cell grid. Cost comes from the sim (terrain, buildings, roads).
+// A* on the N x N cell grid. Cost comes from the sim (terrain, buildings, roads).
 import { N, CELL, HALF } from '../world/terrain.js';
 
 const NN = N * N;
@@ -16,7 +16,7 @@ export class Pathfinder {
     this.heapF = new Float32Array(NN * 2);
   }
 
-  find(sx, sz, tx, tz, maxExpand = 60000) {
+  find(sx, sz, tx, tz, maxExpand = NN * 0.92) { // may flood nearly the whole map (60000 cells on the 256 grid)
     const ci = (x) => Math.min(N - 1, Math.max(0, Math.floor((x + HALF) / CELL)));
     let s = ci(sz) * N + ci(sx);
     let t = ci(tz) * N + ci(tx);
