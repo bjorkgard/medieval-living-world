@@ -83,7 +83,8 @@ function setSpeed(s) {
   ui.setSpeed(s);
 }
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Space') { setSpeed(speed === 0 ? 1 : 0); e.preventDefault(); }
+  if (e.code === 'Space' && !e.target.closest?.('button')) { setSpeed(speed === 0 ? 1 : 0); e.preventDefault(); } // Space on a focused HUD button presses it
+  if (e.key === 'Escape') ui.openList(false);
   if (e.key === '1') setSpeed(1);
   if (e.key === '2') setSpeed(2);
   if (e.key === '3' || e.key === '5') setSpeed(5);
