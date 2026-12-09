@@ -259,7 +259,8 @@ function settleTask(sim, v) {
   if (!p) { v.settle = 0; return null; }
   v.visible = true;
   if (p.arrived.has(v.id)) return task([work(2, 'idle')]);
-  return task([go(p.site.x + (sim.rng() - 0.5) * 5, p.site.z + (sim.rng() - 0.5) * 5), doit(() => { p.arrived.add(v.id); })]);
+  return task([go(p.site.x + (sim.rng() - 0.5) * 5, p.site.z + (sim.rng() - 0.5) * 5), doit(() => { p.arrived.add(v.id); })],
+    () => { p.fails = (p.fails || 0) + 1; }); // World.settleParties gives the party up at SETTLE_FAILS
 }
 
 // A cart trip (trade.js sendCart): hitch the horse at the stable, drive to the other village's market (or stockpile),

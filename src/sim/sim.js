@@ -28,6 +28,8 @@ const KEEP_POP = 2; // villagers a village keeps when settlers leave
 // what settlers take from their village's store: food till the first hunt, planks for the sawpit's own (it cannot
 // finish without one, and a new camp has no other way to planks)
 const KIT = { food: 40, tools: 2, planks: 6 };
+// Failed walks toward the site (all members together) before a party turns back: one or two are bad luck, five is no road.
+const SETTLE_FAILS = 5;
 const BRIDGE_R = 200; // a village bridges river crossings this near its centre (and nearer it than any other village)
 const SHIP_EDGE = 10; // metres a berth keeps inside the map edge: the trade ship is ~14 m long
 
@@ -103,6 +105,7 @@ export class World {
   settleParties() {
     for (const p of [...this.parties]) {
       const members = p.from.villagers.filter((v) => v.settle === p.id);
+      if (p.fails >= SETTLE_FAILS) { this.abandonParty(p, members); continue; }
       if (members.some((v) => !p.arrived.has(v.id))) continue;
       this.parties.splice(this.parties.indexOf(p), 1);
       if (!members.length) continue; // none lived to get there
@@ -119,6 +122,15 @@ export class World {
       }));
       p.from.addLog(`${listNames(members)} have founded ${p.name}.`, true);
     }
+  }
+
+  // The site cannot be reached: the members become ordinary villagers again (rehouse gives them homes) and the kit
+  // goes back to the store.
+  abandonParty(p, members) {
+    this.parties.splice(this.parties.indexOf(p), 1);
+    for (const v of members) { v.settle = 0; abortTask(p.from, v); v.wait = 0; }
+    for (const k in p.res) p.from.res[k] += p.res[k];
+    if (members.length) p.from.addLog(`${listNames(members)} turn back: there is no way through to the site of ${p.name}.`, true);
   }
 
   // Where the camera should look: the first village with something on.
