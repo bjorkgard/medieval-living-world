@@ -123,6 +123,11 @@ export class Effects {
   addSmoke(p, owner) { this.emitters.push({ kind: 'smoke', p, owner: owner?.id, acc: Math.random(), b: owner }); }
   addSparks(p, owner) { this.emitters.push({ kind: 'sparks', p, owner: owner?.id, acc: 0, b: owner }); }
   addFire(p) { this.emitters.push({ kind: 'fire', p, acc: 0 }); this.emitters.push({ kind: 'smoke', p: [p[0], p[1] + 1.2, p[2]], acc: 0, thin: true }); }
+  // A lighthouse fire: flames, smoke and a large glow from dusk to dawn, seen from across the map.
+  addBeacon(p, owner) {
+    this.emitters.push({ kind: 'beacon', p, owner: owner.id, acc: 0, b: owner });
+    this.addLight(p, 0xff9a40, 'beacon', owner);
+  }
   addLight(p, color, kind, owner) { this.lightAnchors.push({ p, color: new THREE.Color(color), kind, owner: owner?.id, b: owner }); }
   removeOwner(id) {
     this.emitters = this.emitters.filter((e) => e.owner !== id);
@@ -211,6 +216,15 @@ export class Effects {
           this.smoke.spawn(x + (Math.random() - 0.5) * 1.6, y, z + (Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 0.4, 1.4 + r * 1.6, (Math.random() - 0.5) * 0.4, 0.6 + r * 0.5, 2.4, 0.6, 1, 1, 0.35 + r * 0.3, 0.05);
           if (Math.random() < 0.4) this.smoke.spawn(x, y + 1, z, (Math.random() - 0.5) * 0.4, 1.2 + Math.random() * 0.6, (Math.random() - 0.5) * 0.4, 6 + Math.random() * 4, 2, 9, 0.8, c, c, c);
         }
+      } else if (e.kind === 'beacon') {
+        const lit = Math.min(1, Math.max(0, (night - 0.2) / 0.4));
+        e.acc += dt * 50 * lit;
+        while (e.acc > 1) {
+          e.acc -= 1;
+          const r = Math.random();
+          this.fire.spawn(x + (Math.random() - 0.5) * 0.7, y, z + (Math.random() - 0.5) * 0.7, (Math.random() - 0.5) * 0.3, 1.2 + Math.random() * 1.4, (Math.random() - 0.5) * 0.3, 0.5 + Math.random() * 0.5, 1.6, 0.35, 0.95, 1.0, 0.5 + r * 0.3, 0.12);
+          if (Math.random() < 0.08) this.smoke.spawn(x, y + 1.5, z, (Math.random() - 0.5) * 0.3, 0.8, (Math.random() - 0.5) * 0.3, 6, 1, 5, 0.25, 0.3 * amb, 0.3 * amb, 0.3 * amb);
+        }
       } else if (e.kind === 'fire') {
         e.acc += dt * 40;
         while (e.acc > 1) {
@@ -231,9 +245,9 @@ export class Effects {
       const a = this.lightAnchors[i];
       this.glow.pos.set(a.p, i * 3);
       const fl = 0.9 + Math.sin(time * 11 + i) * 0.05 + Math.sin(time * 23 + i * 3) * 0.05;
-      const on = a.kind === 'fire' ? 0.5 + night * 0.5 : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 0.9 : 0.35) : night;
-      this.glow.size[i] = (a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : 3.2) * fl;
-      this.glow.alpha[i] = on * (a.kind === 'lantern' ? 0.55 : 0.45);
+      const on = a.kind === 'fire' ? 0.5 + night * 0.5 : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 0.9 : 0.35) : a.kind === 'beacon' ? Math.min(1, Math.max(0, (night - 0.2) / 0.4)) : night;
+      this.glow.size[i] = (a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : a.kind === 'beacon' ? 30 : 3.2) * fl;
+      this.glow.alpha[i] = on * (a.kind === 'lantern' ? 0.55 : a.kind === 'beacon' ? 0.8 : 0.45);
       const gc = this.glow.col, k = i * 3;
       gc[k] = a.color.r; gc[k + 1] = a.color.g; gc[k + 2] = a.color.b;
     }
@@ -258,7 +272,7 @@ export class Effects {
       L.color.copy(a.color);
       const fl = 0.85 + Math.sin(time * 13 + i) * 0.1 + Math.sin(time * 29 + i * 2) * 0.05;
       const on = a.kind === 'fire' ? 0.25 + night : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 1.2 : 0.4) : night;
-      L.intensity = on * fl * (a.kind === 'fire' ? 30 : a.kind === 'forge' ? 18 : 10);
+      L.intensity = on * fl * (a.kind === 'fire' ? 30 : a.kind === 'forge' ? 18 : a.kind === 'beacon' ? 60 : 10);
     });
 
     // rain

@@ -1148,7 +1148,70 @@ function hives(b, rng) {
   return { K, bees };
 }
 
-const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery, coop, sty, byre, hives, stable };
+// Harbor: a plank warehouse shed on the shore and a broad timber quay out to deep water (planPier, sim.js), with
+// bollards along its edges, crates and barrels, and a timber crane at the quay's root. The trade ship is drawn apart
+// (villagers.js), moored at berths[0].
+function harbor(b, rng) {
+  const K = kits();
+  const w = b.w, d = b.d, H = 2.8;
+  stakes(K[0], w, d);
+  plinth(K[1], w, d, 0.35);
+  for (const [x, z] of [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2], [0, -d / 2], [0, d / 2]]) K[2].box(MATS.timber, 0.24, H, 0.24, x, 0.35 + H / 2, z, { color: TIMBER, ts: 1 });
+  K[3].box(MATS.planks, w, H, d, 0, 0.35 + H / 2, 0, { color: 0x7a5a40, ts: 2 });
+  door(K[2], K[3], -w / 4, 0.35, d / 2 + 0.07, 2.2, 1.6, 0x6a4a30);
+  door(K[2], K[3], w / 4, 0.35, -d / 2 - 0.07, 2.2, 1.6, 0x6a4a30);
+  const rise = gableRoof(K[4], MATS.shingle, w, d, 0.35 + H, { pitch: 0.7 });
+  gables(K[2], K[4], w, d, 0.35 + H, rise, 0x7a5a40, MATS.planks);
+  // quay: piles each side, stringers, a 4 m deck
+  const L = b.pierLen || 12, deckY = (b.deck ?? 0.6) - b.y, Q = 4;
+  for (let s = 0; s <= L; s += 2.5) for (const x of [-Q / 2 + 0.2, Q / 2 - 0.2]) K[1].cyl(MATS.timber, 0.16, 0.18, 5, 6, x, deckY - 2.4, -d / 2 - s, { color: 0x5a4030 });
+  for (const x of [-Q / 2 + 0.2, 0, Q / 2 - 0.2]) K[2].box(MATS.timber, 0.22, 0.25, L + 0.4, x, deckY - 0.2, -d / 2 - L / 2, { color: TIMBER, ts: 1.5 });
+  K[3].box(MATS.planks, Q, 0.14, L + 0.6, 0, deckY, -d / 2 - L / 2, { color: 0xb09878, ts: 1, rotUV: true });
+  // bollards along both edges, crates, barrels and sacks on the quay
+  for (let s = 3; s <= L; s += 4) for (const x of [-Q / 2 + 0.25, Q / 2 - 0.25]) K[5].cyl(MATS.timber, 0.14, 0.17, 0.5, 7, x, deckY + 0.3, -d / 2 - s, { color: 0x4a3828 });
+  for (let i = 0; i < 4; i++) crate(K[5], -Q / 2 + 0.7 + (i % 2) * 0.7, deckY + 0.07 + Math.floor(i / 2) * 0.6, -d / 2 - 2 - (i % 2) * 0.2, 0.6, rng() * 0.3);
+  barrel(K[5], Q / 2 - 0.6, deckY + 0.07, -d / 2 - 1.5, 0.9);
+  barrel(K[5], Q / 2 - 0.6, deckY + 0.07, -d / 2 - 2.4, 0.9);
+  barrel(K[5], Q / 2 - 0.7, deckY + 0.07, -d / 2 - L + 1.5, 0.8);
+  // crane: a post halfway out the quay, a jib slanting up and out over the water beside it, a rope with a sling of
+  // sacks. The jib's axis (rz then ry) runs along J from the post top.
+  const cx = -Q / 2 + 0.4, cz = -d / 2 - Math.max(0.8, L * 0.5), top = deckY + 5, J = [-Math.sin(1.05) * Math.cos(-1.2), Math.cos(1.05), Math.sin(1.05) * Math.sin(-1.2)];
+  K[5].cyl(MATS.timber, 0.2, 0.24, 5.5, 8, cx, deckY + 2.75, cz, { color: 0x6a5040 });
+  K[5].cyl(MATS.timber, 0.12, 0.14, 5, 6, cx + J[0] * 2.5, top + J[1] * 2.5, cz + J[2] * 2.5, { rz: 1.05, ry: -1.2, color: 0x7a6048 });
+  const [tx, ty, tz] = [cx + J[0] * 5, top + J[1] * 5, cz + J[2] * 5];
+  K[5].cyl(MATS.plain, 0.025, 0.025, 2.8, 4, tx, ty - 1.4, tz, { color: 0xc0b090 });
+  K[5].ball(MATS.fabric, 0.35, tx, ty - 3.1, tz, { color: 0xb8a070, sy: 0.8 });
+  props(K[6], w, d, rng);
+  return { K, smoke: [], lights: [[Q / 2 - 0.3, deckY + 1.6, -d / 2 - L + 0.4], [-w / 4 + 1.1, 2.6, d / 2 + 0.3]] };
+}
+
+// Lighthouse: a tapering round stone tower with a door and slit windows, a stone gallery with a parapet near the top,
+// four piers holding a stone cap over a brazier; the brazier's fire burns from dusk to dawn (beacon, effects.js). All
+// stone but the fire: two draw calls once complete.
+const LH = 15; // tower height to the gallery
+function lighthouse(b, rng) {
+  const K = kits();
+  stakes(K[0], 4.4, 4.4);
+  K[1].cyl(MATS.stone, 2.7, 2.9, 1.6, 16, 0, -0.2, 0, { color: 0xb8b0a0, ts: 2 });
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) K[6].cyl(MATS.timber, 0.08, 0.09, LH + 2, 5, x * 3, (LH + 2) / 2, z * 3, { color: 0xc8b090 });
+  K[2].cyl(MATS.stone, 2.0, 2.25, LH * 0.45, 16, 0, 0.6 + (LH * 0.45) / 2, 0, { color: 0xd8d0c0, ts: 2.5 });
+  K[3].cyl(MATS.stone, 1.6, 2.0, LH * 0.55, 16, 0, 0.6 + LH * 0.45 + (LH * 0.55) / 2, 0, { color: 0xe0d8c8, ts: 2.5 });
+  const r = (y) => (y < 0.6 + LH * 0.45 ? 2.25 - ((y - 0.6) / (LH * 0.45)) * 0.25 : 2.0 - ((y - 0.6 - LH * 0.45) / (LH * 0.55)) * 0.4); // tower radius
+  for (const y of [4.5, 0.6 + LH * 0.45 + 1, 0.6 + LH * 0.45 + 4.5]) K[3].box(MATS.stone, 0.22, 0.9, 0.3, 0, y, -r(y), { color: 0x2a2420, ts: 1 });
+  K[3].box(MATS.stone, 1.0, 2.0, 0.25, 0, 1.6, r(1.6), { color: 0x5a3a24, ts: 1 });
+  const top = 0.6 + LH;
+  K[4].cyl(MATS.stone, 2.5, 2.1, 0.45, 16, 0, top, 0, { color: 0xc8c0b0, ts: 1.5 });
+  K[4].cyl(MATS.stone, 2.45, 2.45, 0.9, 16, 0, top + 0.65, 0, { color: 0xd0c8b8, ts: 1.5, open: true });
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) K[4].box(MATS.stone, 0.22, 2.4, 0.22, x * 1.0, top + 1.4, z * 1.0, { color: 0x5a4030, ts: 1 });
+  K[4].cyl(MATS.stone, 1.75, 1.75, 0.25, 12, 0, top + 2.7, 0, { color: 0xb0a898, ts: 1.5 });
+  K[4].cone(MATS.stone, 1.6, 1.4, 12, 0, top + 3.5, 0, { color: 0x9a9488, ts: 1.5 });
+  K[5].cyl(MATS.stone, 0.75, 0.4, 0.55, 10, 0, top + 0.5, 0, { color: 0x3a3430, ts: 1 });
+  K[5].ball(MATS.beacon, 0.55, 0, top + 0.75, 0, { sy: 0.5, detail: 0 });
+  props(K[6], 4.4, 4.4, rng);
+  return { K, beacon: [0, top + 0.9, 0] };
+}
+
+const MODELS = { house, family, extension, playfield, graveyard, tent, stockpile, sawpit, sawmill, dock, farm, well, smithy, pen, chapel, tavern, market, church, mill, keep, bridge, butcher, bakery, tannery, weaver, brewery, coop, sty, byre, hives, stable, harbor, lighthouse };
 
 export function buildModel(b, sim) {
   const rng = mulberry32(Math.floor(b.variant * 1e9) + b.id);

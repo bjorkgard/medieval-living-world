@@ -188,6 +188,49 @@ export class World {
     return out;
   }
 
+  // A ship's way over the sea from a to b ([x, z], each at most 10 m from open water): A* over seaNav cells (a cell
+  // clear of the shore), pulled straight where the water is open, corners rounded only where the cut stays on open
+  // water. Cached per pair (harbors never move; the sea mask never changes). null when the seas do not join.
+  seaRoute(a, b) {
+    const key = `${a[0]},${a[1]}>${b[0]},${b[1]}`;
+    this.routes ||= new Map();
+    if (this.routes.has(key)) return this.routes.get(key);
+    const T = this.terrain;
+    this.seaPf ||= new Pathfinder((k) => (T.seaNav[k] ? 1 : Infinity));
+    const cells = this.seaPf.find(a[0], a[1], b[0], b[1]);
+    let out = null;
+    if (cells) {
+      const open = (p, q) => {
+        const L = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        if (L < 1e-6) return true;
+        for (let s = 0; s <= L; s += 1) if (!T.seaNav[T.cellOf(p[0] + ((q[0] - p[0]) * s) / L, p[1] + ((q[1] - p[1]) * s) / L)]) return false;
+        return true;
+      };
+      const pts = cells.map((k) => T.cellCenter(k));
+      out = [[a[0], a[1]], pts[0]];
+      for (let i = 1; i < pts.length - 1; i++) if (!open(out[out.length - 1], pts[i + 1])) out.push(pts[i]);
+      if (pts.length > 1) out.push(pts[pts.length - 1]);
+      out.push([b[0], b[1]]);
+      for (let pass = 0; pass < 2; pass++) {
+        const r = [out[0]];
+        for (let i = 1; i < out.length - 1; i++) {
+          const [p, c, q] = [r[r.length - 1], out[i], out[i + 1]];
+          const lp = Math.hypot(p[0] - c[0], p[1] - c[1]), lq = Math.hypot(q[0] - c[0], q[1] - c[1]);
+          let cut = null;
+          for (let d = Math.min(10, lp * 0.4, lq * 0.4); d >= 1 && !cut; d /= 2) {
+            const A = [c[0] + ((p[0] - c[0]) * d) / lp, c[1] + ((p[1] - c[1]) * d) / lp], B = [c[0] + ((q[0] - c[0]) * d) / lq, c[1] + ((q[1] - c[1]) * d) / lq];
+            if (open(A, B)) cut = [A, B];
+          }
+          if (cut) r.push(...cut); else r.push(c);
+        }
+        r.push(out[out.length - 1]);
+        out = r;
+      }
+    }
+    this.routes.set(key, out);
+    return out;
+  }
+
   // ---------- geometry helpers ----------
   toWorld(b, lx, lz) {
     const c = Math.cos(b.rot), s = Math.sin(b.rot);
@@ -310,6 +353,9 @@ export class Village {
     this.foundedT = -Infinity; // when settlers last left to found a village
     this.cart = null; // the village's horse cart while it is out (trade.js)
     this.cartT = -Infinity; // when the last cart set off
+    this.ship = null; // the harbor's trade ship, moored or at sea (trade.js)
+    this.voyage = null; // the ship's trip while it is out
+    this.shipT = -Infinity; // when the ship last set off
     this.usedNames = new Set();
     this.setupCamp(settlers);
     initAnimals(this);
@@ -421,6 +467,10 @@ export class Village {
     if (b.owners) this.familyComplete(b);
     else this.addLog(b.type === 'house' ? 'A new house is finished.' : `${b.label} is finished.`, b.type !== 'house');
     if (b.model === 'dock') for (const m of b.moors) this.boats.push({ id: this.nextId++, dock: b.id, x: m[0], z: m[1], home: m, heading: b.rot + Math.PI, user: 0 });
+    if (b.model === 'harbor' && !this.ship) {
+      const [x, z] = b.berths[0];
+      this.ship = { id: this.nextId++, harbor: b.id, x, z, heading: b.rot + Math.PI, sail: 0, home: [x, z, b.rot + Math.PI] };
+    }
     if (b.model === 'farm') this.makeFieldsLive(b);
     if (HERDS[b.model]) spawnStock(this, b, HERDS[b.model].start);
     const byre = this.complete('byre');
@@ -504,15 +554,16 @@ export class Village {
     return { range: hi - lo, wear, trees, h: (lo + hi) / 2 };
   }
 
-  findPlot(type, variant) {
+  // reach: plot radius instead of the village's own (dev hooks and tests, for a camp too small to reach the shore)
+  findPlot(type, variant, reach) {
     const def = DEFS[type];
     const P = this.villagers.length;
-    const maxR = clamp(24 + P * 2.4, 28, 150);
+    const maxR = reach ?? clamp(24 + P * 2.4, 28, 150);
     const chapel = def.site === 'grave' && (this.complete('church') || this.complete('chapel'));
     const c = chapel || (def.near && this.complete(def.near)) || this.center;
     const T = this.terrain;
     let best = null, bs = Infinity;
-    const shore = def.site === 'shore' ? this.shoreCells(c, 120) : null;
+    const shore = def.site === 'shore' ? this.shoreCells(c, 120) : def.site === 'sea' ? this.shoreCells(c, maxR, true) : null;
     for (let i = 0; i < 700; i++) {
       let x, z, rot;
       if (shore) {
@@ -520,12 +571,14 @@ export class Village {
         [x, z] = T.cellCenter(pick(this.rng, shore));
         const g = this.waterGrad(x, z);
         rot = Math.atan2(-g[0], -g[1]);
-        x -= g[0] * 1.5; z -= g[1] * 1.5;
+        const back = 1.5 + Math.max(0, def.d / 2 - 2); // a deeper building steps back so its rear stays off the waterline
+        x -= g[0] * back; z -= g[1] * back;
       } else {
         let r0 = 8, r1 = maxR;
         if (def.site === 'center') r1 = Math.max(18, maxR * 0.6);
         if (def.site === 'high') { r0 = 25; r1 = Math.max(70, maxR); }
         if (def.site === 'forest') { r0 = 14; r1 = maxR + 15; }
+        if (def.site === 'beacon') { r0 = 10; r1 = 80; } // round the harbor (def.near)
         if (def.site === 'grave') [r0, r1] = chapel ? [Math.max(chapel.w, chapel.d) / 2 + 5, Math.max(chapel.w, chapel.d) / 2 + 20] : [maxR * 0.75, maxR + 12];
         const a = this.rng() * Math.PI * 2, r = r0 + Math.sqrt(this.rng()) * (r1 - r0);
         x = c.x + Math.cos(a) * r; z = c.z + Math.sin(a) * r;
@@ -543,20 +596,24 @@ export class Village {
       if (def.site === 'forest') score -= this.forestCount(x, z) * 0.6 - dist * 0.5;
       if (def.site === 'road') score -= Math.min(60, this.wearAround(x, z, 7)) * 0.4;
       if (def.site === 'open') score += chk.trees * 1.5;
+      if (def.site === 'beacon') score += T.waterDist[T.cellOf(x, z)] * CELL * 0.5 - chk.h * 3 - dist * 0.7; // a headland: by the water or high
       if (type === 'house' || type === 'family') score += this.crowding(x, z) * 2;
       if (score < bs) { bs = score; best = { x, z, rot }; }
     }
     return best;
   }
 
-  shoreCells(c, R) {
+  // sea: facing the open sea only (a harbor), not a lake. Only the cells within R of c are scanned.
+  shoreCells(c, R, sea = false) {
     const T = this.terrain, out = [];
-    for (let k = 0; k < NN; k++) {
-      if (T.waterDist[k] !== 3 || T.water[k] || this.occ[k] || this.reserved[k]) continue;
-      const [x, z] = T.cellCenter(k);
-      const d = Math.hypot(x - c.x, z - c.z);
-      if (d < R && d > 12) out.push(k);
-    }
+    const lo = (u) => clamp(Math.floor((u - R + HALF) / CELL), 0, N - 1), hi = (u) => clamp(Math.floor((u + R + HALF) / CELL), 0, N - 1);
+    for (let j = lo(c.z); j <= hi(c.z); j++)
+      for (let k = j * N + lo(c.x); k <= j * N + hi(c.x); k++) {
+        if (T.waterDist[k] !== 3 || T.water[k] || this.occ[k] || this.reserved[k]) continue;
+        const [x, z] = T.cellCenter(k);
+        const d = Math.hypot(x - c.x, z - c.z);
+        if (d < R && d > 12) out.push(k);
+      }
     // keep only spots facing deep water (lake or sea, so the boat has room)
     return out.filter((k) => {
       const [x, z] = T.cellCenter(k);
@@ -564,7 +621,7 @@ export class Village {
       let deep = 0;
       for (let s = 8; s <= 26; s += 3) {
         const kk = T.cellOf(x + g[0] * s, z + g[1] * s);
-        if (kk >= 0 && T.water[kk] === WATER_DEEP && T.cellH[kk] < -0.8) deep++;
+        if (kk >= 0 && T.water[kk] === WATER_DEEP && T.cellH[kk] < -0.8 && (!sea || T.sea[kk])) deep++;
       }
       return deep >= 5;
     });
@@ -676,7 +733,7 @@ export class Village {
       const segs = pal.ring.segs.map((s) => ({ ...s }));
       return { cx: pal.ring.cx, cz: pal.ring.cz, R: pal.ring.R, segs };
     }
-    const core = this.buildings.filter((b) => !b.ring && b.type !== 'bridge' && b.model !== 'dock' && b.model !== 'pen' && b.type !== 'mill');
+    const core = this.buildings.filter((b) => !b.ring && b.type !== 'bridge' && b.model !== 'dock' && b.model !== 'pen' && b.type !== 'mill' && b.type !== 'harbor' && b.type !== 'lighthouse');
     let cx = 0, cz = 0;
     for (const b of core) { cx += b.x; cz += b.z; }
     cx /= core.length; cz /= core.length;
@@ -784,7 +841,7 @@ export class Village {
       }
     }
     if (this.dayIndex() % 1 === 0) this.planBridge();
-    if (this.world.villages.length > 1) this.planCart();
+    if (this.world.villages.length > 1) { this.planCart(); this.planShip(); }
   }
 
   startProject(type) {
@@ -800,19 +857,22 @@ export class Village {
       b = this.addBuilding(type, p.x, p.z, p.rot, 0);
       if (b.model === 'farm') this.planFields(b);
       if (b.model === 'dock') this.planPier(b);
+      if (b.model === 'harbor') this.planPier(b, true);
     }
     if (type !== 'house') this.addLog(`Work has begun on the ${def.label.toLowerCase()}.`);
     return true;
   }
 
-  planPier(b) {
+  // harbor: a longer quay out to water deep enough for the trade ship, with its berths either side of the end
+  // (berths[0] the own ship's, berths[1] a visitor's).
+  planPier(b, harbor = false) {
     const T = this.terrain;
     const back = [-Math.sin(b.rot), -Math.cos(b.rot)];
     const [sx, sz] = this.toWorld(b, 0, -b.d / 2);
     let len = 4;
-    for (; len < 16; len += 1) {
+    for (; len < (harbor ? 30 : 16); len += 1) {
       const k = T.cellOf(sx + back[0] * len, sz + back[1] * len);
-      if (k >= 0 && T.cellH[k] < -1.2) break;
+      if (k >= 0 && T.cellH[k] < (harbor ? -2.5 : -1.2)) break;
     }
     b.pierLen = len;
     b.pierStart = [sx, sz];
@@ -821,6 +881,7 @@ export class Village {
     b.moors = [1, -1].map((g) => [tip[0] + side[0] * 1.9 * g, tip[1] + side[1] * 1.9 * g]);
     b.moor = [sx + back[0] * (len + 1.6), sz + back[1] * (len + 1.6)];
     b.pierEnd = [sx + back[0] * (len - 0.5), sz + back[1] * (len - 0.5)];
+    if (harbor) b.berths = [1, -1].map((g) => [tip[0] + back[0] * 2 + side[0] * 4.4 * g, tip[1] + back[1] * 2 + side[1] * 4.4 * g]);
     const deck = Math.max(0.55, b.y + 0.1 - 0.3);
     b.deck = deck;
     for (let s = 0; s <= len; s += 0.7) {
@@ -1028,6 +1089,7 @@ export class Village {
     this.updateFields(dt);
     for (const b of this.buildings) if (b.active > 0) b.active -= dt;
     for (const v of this.villagers) { v.age += dt / YEAR; updateVillager(this, v, dt); }
+    this.sailShip(dt);
     updateAnimals(this, dt);
     this.updateEvent(dt);
   }

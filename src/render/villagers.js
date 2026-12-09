@@ -402,6 +402,35 @@ function makeBoat() {
   return { root, oars };
 }
 
+// A cog, the harbor's trade ship (sim/trade.js): planked hull with a castle at the stern, one mast and yard, and a
+// square sail that hangs from the yard and is scaled up to set it (furled in port). Two draw calls (one in the
+// shadow pass). Bow along +z.
+const SHIP_DECK = 1.25, YARD_Y = 10.5;
+function makeShip() {
+  const K = new Kit(), P = MATS.planks;
+  K.box(P, 2.6, 0.5, 10, 0, 0.1, 0, { color: 0x7a5a40, ts: 1.5 });
+  for (const s of [-1, 1]) K.box(P, 0.16, 1.9, 11, s * 1.75, 0.9, 0, { rz: s * -0.2, color: 0xa07a58, ts: 1.5 });
+  K.box(P, 3.4, 0.1, 10.4, 0, SHIP_DECK, 0, { color: 0xb09070, ts: 1 });
+  K.cone(P, 1.95, 3.2, 4, 0, 0.95, 6.6, { rx: Math.PI / 2, ry: Math.PI / 4, color: 0x9a7050, ts: 1 }); // bow
+  K.box(P, 3.9, 2.2, 0.2, 0, 1.3, -5.6, { color: 0x9a7050, ts: 1.5 }); // transom
+  K.box(P, 3.6, 1.6, 3.0, 0, SHIP_DECK + 0.8, -4.1, { color: 0xb08a64, ts: 1.5 }); // stern castle
+  for (const s of [-1, 1]) K.box(P, 0.1, 0.6, 3.0, s * 1.75, SHIP_DECK + 1.9, -4.1, { color: 0x6a4a34, ts: 1 });
+  K.box(P, 3.6, 0.6, 0.1, 0, SHIP_DECK + 1.9, -5.55, { color: 0x6a4a34, ts: 1 });
+  K.cyl(P, 0.14, 0.2, YARD_Y + 0.8, 8, 0, (YARD_Y + 0.8) / 2 + 0.3, 0.6, { color: 0x6a5040 }); // mast
+  K.cyl(P, 0.09, 0.09, 7.4, 6, 0, YARD_Y, 0.75, { rz: Math.PI / 2, color: 0x6a5040 }); // yard
+  for (let i = 0; i < 3; i++) K.box(P, 0.7, 0.5, 0.7, -0.8 + i * 0.8, SHIP_DECK + 0.25, 1.8 - (i % 2) * 0.8, { color: 0x9a7a50, ts: 1 }); // cargo
+  const root = new THREE.Group();
+  root.add(K.build());
+  const SK = new Kit();
+  SK.box(MATS.fabric, 6.8, 6.2, 0.06, 0, -3.1, 0, { color: 0xe8dcc0 });
+  SK.box(MATS.fabric, 6.82, 1.2, 0.07, 0, -3.1, 0, { color: 0x9a3a2a }); // a red band
+  const sail = SK.build();
+  sail.children[0].castShadow = false; // keeps the ship to one shadow-pass call
+  sail.position.set(0, YARD_Y - 0.1, 0.9);
+  root.add(sail);
+  return { root, sail };
+}
+
 // ------------- villager poses -------------
 // A pose is a flat set of joint targets. Leg and torso angles are relative to vertical (pose() splits
 // the hip hinge out); arm angles are relative to the chest; tp = tool pitch relative to the chest.
@@ -746,7 +775,7 @@ class VillageFolk {
         this.figs.set(v.id, f);
       }
       // position first: the distance cull must use where the villager is now, not where the figure was last drawn
-      const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
+      const y = v.inBoat ? 0.35 : v.aboard ? SHIP_DECK : sim.groundY(v.x, v.z);
       f.root.position.set(v.x, y, v.z);
       const scale = ageScale(v.age);
       f.root.scale.setScalar(scale);
@@ -756,7 +785,7 @@ class VillageFolk {
       if (!f.root.visible) continue;
       const moved = Math.hypot(v.x - f.last[0], v.z - f.last[1]);
       f.last[0] = v.x; f.last[1] = v.z;
-      const moving = moved > 0.002 && !v.inBoat;
+      const moving = moved > 0.002 && !v.inBoat && !v.aboard;
       const speed = dt > 0 ? moved / dt : 0;
       f.root.rotation.set(v.anim === 'fall' ? 1.4 : 0, v.heading, 0, 'YXZ'); // a dive tips the figure on its face
       this.setProp(f, 'tool', v.tool || (v.task && v.task.tool && v.anim !== 'walk' ? v.task.tool : null));
@@ -822,6 +851,16 @@ class VillageFolk {
       r.root.rotation.set(Math.sin(t * 1.1 + b.id) * 0.04, b.heading, Math.sin(t * 0.9 + b.id) * 0.05);
       const row = b.rowing ? Math.sin(t * 4.5) : 0;
       r.oars.forEach((o, i) => { o.rotation.y = row * 0.6 * (i ? -1 : 1); o.rotation.z = (b.rowing ? Math.cos(t * 4.5) * 0.2 : 0.15) * (i ? -1 : 1); });
+    }
+    const sh = sim.ship;
+    if (sh) {
+      const r = this.ship || (this.ship = makeShip());
+      if (!r.root.parent) this.scene.add(r.root);
+      const t = sim.t;
+      r.root.position.set(sh.x, Math.sin(t * 0.9 + sh.id) * 0.12 - 0.15, sh.z);
+      r.root.rotation.set(Math.sin(t * 0.7 + sh.id) * 0.02 + sh.sail * 0.02, sh.heading, Math.sin(t * 0.55 + sh.id) * 0.035 * (1 + sh.sail), 'YXZ');
+      r.sail.scale.y = 0.08 + 0.92 * sh.sail; // furled to the yard in port
+      r.sail.rotation.x = -0.12 * sh.sail * (0.5 + sim.wind); // filled by the wind
     }
     void DAY;
   }

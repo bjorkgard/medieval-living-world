@@ -51,6 +51,9 @@ export const DEFS = {
   palisade: { label: 'Palisade', ring: true, stages: [[], S(0, 0, 6), S(0, 0, 6), S(0, 0, 4)], work: 6, minPop: 24, prio: 5, max: 1 },
   church: { label: 'Stone church', w: 18, d: 9, stages: [S(6), S(4, 3), S(8), [...S(0, 5, 0, 2), ['cloth', 3]]], work: 7, site: 'center', minPop: 28, prio: 6, max: 1, needs: 'chapel' },
   dock2: { label: 'Fishing hut', model: 'dock', w: 5, d: 4, stages: [[], S(0, 2), S(0, 1), S(0, 1)], work: 2.5, site: 'shore', minPop: 24, prio: 6.5, max: 1 },
+  // sea trade (trade.js): a harbor on the open sea with a quay and a trade ship; a lighthouse near it once it stands
+  harbor: { label: 'Harbor', w: 10, d: 5, stages: [S(4), S(2, 4), S(2, 4), S(0, 3)], work: 4.5, site: 'sea', minPop: 25, prio: 6, max: 1 },
+  lighthouse: { label: 'Lighthouse', w: 5, d: 5, stages: [S(6), S(8), S(8, 1), S(4, 2)], work: 6, site: 'beacon', near: 'harbor', minPop: 25, prio: 5, max: 1, needs: 'harbor' },
   keep: { label: 'Keep', w: 12, d: 12, stages: [S(8), S(6, 3), [...S(10), ['leather', 2]], S(0, 3, 0, 2)], work: 8, site: 'high', minPop: 36, prio: 5, max: 1 },
   stonewall: { label: 'Stone wall', ring: true, stages: [S(8), S(8), S(10), S(6)], work: 8, minPop: 44, prio: 4, max: 1, needs: 'palisade' },
   bridge: { label: 'Bridge', stages: [[], S(0, 2), S(0, 2), S(0, 1)], work: 3 },
