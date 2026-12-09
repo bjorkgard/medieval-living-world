@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createSimulation } from './sim/sim.js';
-import { SEASON, DAY } from './sim/defs.js';
+import { SEASON, DAY, DEFS } from './sim/defs.js';
 import { smoothstep, clamp } from './core/rng.js';
 import { G } from './render/env.js';
 import { HALF } from './world/terrain.js';
@@ -14,11 +14,12 @@ import { WaterView } from './render/water.js';
 import { VegetationView } from './render/vegetation.js';
 import { Effects } from './render/effects.js';
 import { BuildingsView } from './render/buildings.js';
-import { VillagersView } from './render/villagers.js';
+import { VillagersView, ageScale } from './render/villagers.js';
 import { FieldsView } from './render/fields.js';
 import { EventsView } from './render/events.js';
 import { UI, cycle } from './ui/ui.js';
 import { flyAt, flyTime, FLY_MARGIN } from './render/fly.js';
+import { villagerTip, buildingTip, inRect } from './ui/tooltip.js';
 
 const seed = (Math.random() * 2 ** 31) >>> 0;
 const sim = createSimulation(seed);
@@ -84,7 +85,7 @@ function setSpeed(s) {
 }
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.target.closest?.('button')) { setSpeed(speed === 0 ? 1 : 0); e.preventDefault(); } // Space on a focused HUD button presses it
-  if (e.key === 'Escape') ui.openList(false);
+  if (e.key === 'Escape') { ui.openList(false); stopFollow(); }
   if (e.key === '1') setSpeed(1);
   if (e.key === '2') setSpeed(2);
   if (e.key === '3' || e.key === '5') setSpeed(5);
@@ -178,6 +179,7 @@ for (const type of ['pointerdown', 'wheel']) renderer.domElement.addEventListene
 let flight = null;
 function flyTo(i) {
   endFlight(false);
+  stopFollow();
   const c = sim.villages[i].center, t = controls.target, p = camera.position, b = framing(c.x, c.z);
   const a = { t: [t.x, t.y, t.z], p: [p.x, p.y, p.z] };
   let done;
@@ -227,6 +229,76 @@ function direct(dt) {
   camera.position.lerp(_goal.set(t.x + Math.sin(shot.a) * Math.cos(p) * d, t.y + Math.sin(p) * d, t.z + Math.cos(shot.a) * Math.cos(p) * d), k);
 }
 
+// Hover and follow: what is under the pointer is picked in screen space from sim positions (no mesh raycasts) each
+// frame while a mouse hovers the canvas; a click (press and release within 5 px) on a villager makes the camera follow
+// them until Esc, a fly-to, or they are gone. The director is off while following; dragging still orbits and zooms.
+const PICK_PX = 18, BUILD_H = 6; // villager pick radius on screen; height over its floor a building's footprint is hit to
+const _p = new THREE.Vector3(), _q = new THREE.Vector3(), _ndc = new THREE.Vector2(), _ray = new THREE.Raycaster();
+const toScreen = (v) => [(v.x + 1) * innerWidth / 2, (1 - v.y) * innerHeight / 2];
+// The nearest villager whose drawn body (feet to head, on screen) passes within PICK_PX of (px, py), else the first
+// building footprint the view ray enters below BUILD_H before it meets the ground: { v | b, village }, or null.
+function pick(px, py) {
+  let hit = null, best = PICK_PX;
+  const cam = camera.position;
+  for (const village of sim.villages) for (const v of village.villagers) {
+    if (!v.visible || (v.x - cam.x) ** 2 + (v.z - cam.z) ** 2 > 200 * 200) continue; // as VillagersView draws them
+    const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z), top = y + 1.75 * ageScale(v.age) + (v.mount ? 1.2 : 0);
+    _p.set(v.x, y, v.z).project(camera);
+    _q.set(v.x, top, v.z).project(camera);
+    if (_p.z > 1 || _q.z > 1) continue; // behind the camera
+    const [ax, ay] = toScreen(_p), [bx, by] = toScreen(_q), dx = bx - ax, dy = by - ay;
+    const u = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+    const d = Math.hypot(px - ax - dx * u, py - ay - dy * u);
+    if (d < best) { best = d; hit = { v, village }; }
+  }
+  if (hit) return hit;
+  _ray.setFromCamera(_ndc.set((px / innerWidth) * 2 - 1, 1 - (py / innerHeight) * 2), camera);
+  const { origin: o, direction: dir } = _ray.ray, near = [];
+  let t0 = Infinity, t1 = 0;
+  for (const village of sim.villages) for (const b of village.buildings) {
+    if (!(b.w > 0)) continue; // rings have no footprint
+    const t = _p.set(b.x, b.y, b.z).sub(o).dot(dir), r = Math.hypot(b.w, b.d) / 2 + BUILD_H;
+    if (t > 0 && _ray.ray.distanceSqToPoint(_p.set(b.x, b.y, b.z)) < r * r) { near.push([b, village]); t0 = Math.min(t0, t - r); t1 = Math.max(t1, t + r); }
+  }
+  for (let t = 0; t < t1; t += t >= t0 ? 0.25 : 1) { // coarse to the nearest candidate, fine across the candidates
+    _p.copy(dir).multiplyScalar(t).add(o);
+    if (t >= t0) for (const [b, village] of near) if (_p.y <= b.y + (b.stage < 2 || DEFS[b.type]?.walk ? 1 : BUILD_H) && inRect(b, _p.x, _p.z)) return { b, village };
+    if (_p.y < Math.max(0, sim.groundY(_p.x, _p.z))) return null; // the ground (or water) is in front
+  }
+  return null;
+}
+let hoverAt = null, downAt = null, follow = null; // pointer to pick at (mouse only); where a press began; followed id
+const canvas = renderer.domElement;
+canvas.addEventListener('pointermove', (e) => {
+  hoverAt = e.pointerType === 'mouse' && !e.buttons ? [e.clientX, e.clientY] : null; // no tooltip on touch or while dragging
+  if (!hoverAt) ui.tip(null);
+});
+canvas.addEventListener('pointerleave', () => { hoverAt = null; ui.tip(null); });
+canvas.addEventListener('pointerdown', (e) => { downAt = e.button === 0 ? [e.clientX, e.clientY] : null; hoverAt = null; ui.tip(null); });
+canvas.addEventListener('pointerup', (e) => {
+  const at = downAt;
+  downAt = null;
+  if (!at || Math.hypot(e.clientX - at[0], e.clientY - at[1]) >= 5) return;
+  const hit = pick(e.clientX, e.clientY);
+  if (hit?.v) { endFlight(false); follow = hit.v.id; ui.follow(hit.v.name); }
+});
+function stopFollow() {
+  if (follow === null) return;
+  follow = null;
+  ui.follow(null);
+  userKey = focus()?.key ?? null; // like letting go of the controls: the director waits for the next event
+}
+// Glide the orbit target onto the followed villager, the camera by the same step so the view keeps its angle.
+function track(dt) {
+  let v = null;
+  for (const village of sim.villages) if ((v = village.villagers.find((x) => x.id === follow))) break;
+  if (!v) { stopFollow(); return; } // died, or left with the settlers' party
+  // x/z only, and to the same clamp the frame applies: the frame owns target.y, so a shared y step would lift the camera forever
+  const step = _goal.set(clamp(v.x, -HALF + 21, HALF - 21), controls.target.y, clamp(v.z, -HALF + 21, HALF - 21)).sub(controls.target).multiplyScalar(1 - Math.exp(-dt * 4));
+  controls.target.add(step);
+  camera.position.add(step);
+}
+
 let last = performance.now();
 let time = 0;
 let uiT = 0;
@@ -266,7 +338,8 @@ function frame(now) {
   const wet = sim.weather.kind === 'rain' ? sim.weather.precip : 0;
   G.uWet.value += (wet - G.uWet.value) * Math.min(1, dt * 0.3);
 
-  if (!flight) direct(dt);
+  if (follow !== null) track(dt);
+  else if (!flight) direct(dt);
   controls.update();
   if (flight) fly(dt); // after the controls, so their damping and distance clamp never bend the path
   // keep the camera above ground and the target on the map
@@ -296,6 +369,10 @@ function frame(now) {
   updateMaterials(sky.night, time);
 
   renderer.render(scene, camera);
+  if (hoverAt) {
+    const h = pick(...hoverAt);
+    ui.tip(h && (h.v ? villagerTip(h.v, h.village) : buildingTip(h.b, h.village)), ...hoverAt);
+  }
   uiT -= dt;
   if (uiT <= 0) { uiT = 0.25; ui.update(sim); }
 }

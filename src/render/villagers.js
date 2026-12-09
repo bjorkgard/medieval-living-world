@@ -41,7 +41,7 @@ function skinTo(g, i) {
 }
 
 // Children are small, teens nearly grown.
-const ageScale = (a) => (a >= 4 ? 1 : a >= 2.5 ? 0.8 + (0.15 * (a - 2.5)) / 1.5 : 0.55 + (0.2 * Math.max(0, a - 0.5)) / 2);
+export const ageScale = (a) => (a >= 4 ? 1 : a >= 2.5 ? 0.8 + (0.15 * (a - 2.5)) / 1.5 : 0.55 + (0.2 * Math.max(0, a - 0.5)) / 2);
 
 function makeFigure(v) {
   const rng = mulberry32(Math.floor(v.look * 1e9));
