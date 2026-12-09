@@ -36,13 +36,14 @@ function within(b, x, z, r, fn) {
     for (let i = cellOf(x - r), i1 = cellOf(x + r); i <= i1; i++) for (const k of b[j * GN + i]) fn(k);
 }
 
-// Whether the tree whose matrix starts at a[i] can draw into light's shadow map: its base inside the shadow camera's
-// box (in light space, see CAST_PAD). Mirrors the light's shadow camera, which looks from light.position at its target.
+// Whether a tree based at (x, y, z) can draw into light's shadow map: its base inside the shadow camera's box (in light
+// space, see CAST_PAD). Mirrors the light's shadow camera, which looks from light.position at its target. Takes the
+// tree's own position, not its matrix: a gone tree's matrix is zeroed, so a regrown one would read as the origin.
 function shadowBox(light) {
   const o = light.target.position, d = new THREE.Vector3().subVectors(light.position, o).normalize(), sc = light.shadow.camera;
   const ax = new THREE.Vector3(0, 1, 0).cross(d).normalize(), ay = d.clone().cross(ax);
-  return (a, i) => {
-    const x = a[i + 12] - o.x, y = a[i + 13] - o.y, z = a[i + 14] - o.z;
+  return (px, py, pz) => {
+    const x = px - o.x, y = py - o.y, z = pz - o.z;
     const u = x * ax.x + y * ax.y + z * ax.z, v = x * ay.x + y * ay.y + z * ay.z;
     return u > sc.left - CAST_PAD && u < sc.right + CAST_PAD && v > sc.bottom - CAST_PAD - CAST_UP && v < sc.top + CAST_PAD;
   };
@@ -309,7 +310,7 @@ export class VegetationView {
   // one): the shadow pass draws only the first f.casters instances, the main pass all f.near.
   packNear(light) {
     const cast = light ? shadowBox(light) : () => true, k = [0, 0, 0];
-    for (const tr of this.nearList) if ((tr.cast = cast(this.mat, tr.id * 16))) k[tr.type]++;
+    for (const tr of this.nearList) if ((tr.cast = cast(tr.x, this.sim.terrain.heightAt(tr.x, tr.z), tr.z))) k[tr.type]++;
     const n = [0, 0, 0], m = [...k];
     for (const tr of this.nearList) {
       tr.nearSlot = tr.cast ? n[tr.type]++ : m[tr.type]++;
