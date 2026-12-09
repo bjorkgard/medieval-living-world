@@ -1,5 +1,5 @@
-// Instanced forests (pine/birch/oak: full detail near the camera, low-poly beyond), stumps, felled logs, bushes,
-// rocks, flowers, grass tufts around the camera and a far-forest band to the horizon.
+// Instanced forests (pine/birch/oak: full detail near the camera and round the view target, low-poly beyond), stumps,
+// felled logs, bushes, rocks, flowers, grass tufts around the camera and a far-forest band to the horizon.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TREE_PINE, TREE_BIRCH, TREE_OAK } from '../world/worldgen.js';
@@ -9,10 +9,17 @@ import { patch, depthFor, G } from './env.js';
 
 const AREA = (SIZE / 512) ** 2; // rocks, bushes and flowers keep their density per m² from the 512 m map
 
-// Tree LOD: full detail within NEAR_IN m of the camera, kept out to NEAR_OUT (hysteresis), a low-poly copy beyond.
-// Re-sorted when the camera has moved STEP m, so NEAR_IN carries STEP on top of the 120 m that must never change.
+// Tree LOD: full detail within NEAR_IN m of the camera or FOCUS_IN m (in x and z) of the view target, kept out to
+// NEAR_OUT / FOCUS_OUT (hysteresis), a low-poly copy beyond. Re-sorted when the camera or the target has moved STEP m,
+// so NEAR_IN carries STEP on top of the 120 m and FOCUS_IN on top of the 75 m (the shadow camera's half-size) that
+// must never change.
 const STEP = 8;
 export const NEAR_IN = 120 + STEP, NEAR_OUT = 145;
+export const FOCUS_IN = 75 + STEP, FOCUS_OUT = 95;
+// Only full-detail trees inside the light's shadow box (light space) cast shadows: those outside it draw nothing into
+// the shadow map. The box grows by CAST_PAD m for a crown's reach and by CAST_UP m more on the side a tree leans into
+// in light space (its height); re-packed when the target moves PACK_STEP m or the light turns PACK_TURN rad.
+const CAST_PAD = 12, CAST_UP = 12, PACK_STEP = 2, PACK_TURN = 0.01;
 export const SMALL_R = 110; // flowers, bushes and small rocks are drawn only this near the camera
 const HIDE = new THREE.Matrix4().makeScale(0, 0, 0).elements;
 
@@ -27,6 +34,18 @@ function bucket(list, xz) {
 function within(b, x, z, r, fn) {
   for (let j = cellOf(z - r), j1 = cellOf(z + r); j <= j1; j++)
     for (let i = cellOf(x - r), i1 = cellOf(x + r); i <= i1; i++) for (const k of b[j * GN + i]) fn(k);
+}
+
+// Whether the tree whose matrix starts at a[i] can draw into light's shadow map: its base inside the shadow camera's
+// box (in light space, see CAST_PAD). Mirrors the light's shadow camera, which looks from light.position at its target.
+function shadowBox(light) {
+  const o = light.target.position, d = new THREE.Vector3().subVectors(light.position, o).normalize(), sc = light.shadow.camera;
+  const ax = new THREE.Vector3(0, 1, 0).cross(d).normalize(), ay = d.clone().cross(ax);
+  return (a, i) => {
+    const x = a[i + 12] - o.x, y = a[i + 13] - o.y, z = a[i + 14] - o.z;
+    const u = x * ax.x + y * ax.y + z * ax.z, v = x * ay.x + y * ay.y + z * ay.z;
+    return u > sc.left - CAST_PAD && u < sc.right + CAST_PAD && v > sc.bottom - CAST_PAD - CAST_UP && v < sc.top + CAST_PAD;
+  };
 }
 
 function colorize(geo, fn) {
@@ -135,17 +154,27 @@ function oakGeos(rng) {
   return { trunk: mergeGeometries(parts.map(clean)), crown: mergeGeometries(blobs.map(clean)) };
 }
 
-// Low-poly stand-ins past NEAR_IN (12-18 triangles): the same outline and colours. Crowns pivot on their centre so
-// leaves fall in winter; birch and oak keep a bare trunk, a pine's is hidden under its crown.
+// Low-poly stand-ins past NEAR_IN (12-24 triangles): the same outline and colours. Crowns pivot on their centre so
+// leaves fall in winter; birch and oak keep a bare trunk with three branches (one two-sided triangle each, inside the
+// crown while it is in leaf), a pine's trunk is hidden under its crown.
 function lowGeos() {
   const green = (r, g, b, y0, h) => (c, x, y) => { const s = 0.6 + ((y - y0) / h) * 0.5; c.setRGB(r * s, g * s, b * s); };
   const pine = mergeGeometries([[1.5, 2.25, 3.8], [4.2, 1.5, 4.2]].map(([y, r, h]) => clean(colorize(new THREE.ConeGeometry(r, h, 6, 1, true).translate(0, y + h / 2, 0), green(0.10, 0.26, 0.13, 1.5, 7)))));
   const blob = (sx, sy, y, col) => withPivot(clean(colorize(new THREE.SphereGeometry(1, 6, 2).scale(sx, sy, sx).translate(0, y, 0), col)), 0, y, 0);
-  const trunk = (r0, r1, h, col) => clean(colorize(new THREE.CylinderGeometry(r0, r1, h, 3, 1, true).translate(0, h / 2, 0), col));
+  const trunk = (r0, r1, h, col, y, L, w, tilt, bcol) => {
+    const parts = [colorize(new THREE.CylinderGeometry(r0, r1, h, 3, 1, true).translate(0, h / 2, 0), col)];
+    for (let i = 0; i < 3; i++) {
+      // a 2-segment open cone is one flat triangle with both faces, turned to face across the branch
+      const b = colorize(new THREE.ConeGeometry(w, L, 2, 1, true).rotateY(Math.PI / 2).translate(0, L / 2, 0).rotateZ(-tilt).rotateY((i / 3) * Math.PI * 2 + 0.4).translate(0, y + i * 0.5, 0), bcol);
+      b.computeVertexNormals();
+      parts.push(b);
+    }
+    return mergeGeometries(parts.map(clean));
+  };
   return [
     { crown: pine },
-    { crown: blob(1.9, 2.9, 6.4, green(0.36, 0.58, 0.2, 3.5, 5.8)), trunk: trunk(0.1, 0.17, 7.5, (c, x, y) => (y < 0.4 ? c.setRGB(0.12, 0.11, 0.1) : c.setRGB(0.86, 0.85, 0.8))) },
-    { crown: blob(4.0, 2.8, 6.0, green(0.2, 0.38, 0.12, 3.2, 5.6)), trunk: trunk(0.28, 0.48, 4.0, (c) => c.setRGB(0.26, 0.2, 0.14)) },
+    { crown: blob(1.9, 2.9, 6.4, green(0.36, 0.58, 0.2, 3.5, 5.8)), trunk: trunk(0.1, 0.17, 7.5, (c, x, y) => (y < 0.4 ? c.setRGB(0.12, 0.11, 0.1) : c.setRGB(0.86, 0.85, 0.8)), 3.8, 2.4, 0.16, 0.6, (c) => c.setRGB(0.35, 0.3, 0.27)) },
+    { crown: blob(4.0, 2.8, 6.0, green(0.2, 0.38, 0.12, 3.2, 5.6)), trunk: trunk(0.28, 0.48, 4.0, (c) => c.setRGB(0.26, 0.2, 0.14), 3.3, 3.2, 0.3, 0.85, (c) => c.setRGB(0.26, 0.2, 0.14)) },
   ];
 }
 
@@ -165,8 +194,9 @@ export class VegetationView {
     this.crownDepth = [depthFor({ wind: 0.012 }), depthFor(birchO), depthFor(oakO)];
     this.barkMat = bark;
 
-    // per type: full-detail trunk + crown for the trees near the camera (packed from slot 0 on each re-sort) and a
-    // low-poly copy with a fixed slot per tree (hidden while the tree is near); trunk and crown share one matrix buffer
+    // per type: full-detail trunk + crown for the trees near the camera or target (packed from slot 0 on each re-sort,
+    // shadow casters first) and a low-poly copy of the far ones (f.far: the tree in each slot; a tree going near hands
+    // its slot to the last one, so no hidden slot is drawn); trunk and crown share one matrix buffer
     const counts = [0, 0, 0];
     for (const tr of sim.trees) { tr.farSlot = counts[tr.type]++; tr.near = false; }
     const lows = lowGeos();
@@ -182,15 +212,20 @@ export class VegetationView {
       trunk.count = crown.count = 0;
       trunk.castShadow = crown.castShadow = true;
       crown.customDepthMaterial = this.crownDepth[type];
-      return { trunk, crown, farTrunk, farCrown };
+      const f = { trunk, crown, farTrunk, farCrown, far: [], near: 0, casters: 0 };
+      for (const m of [trunk, crown]) { m.onBeforeShadow = () => { m.count = f.casters; }; m.onAfterShadow = () => { m.count = f.near; }; }
+      return f;
     });
     this.mat = new Float32Array(sim.trees.length * 16); // every tree's matrix, copied into whichever mesh draws it
     this.treeCells = bucket(sim.trees, (tr) => [tr.x, tr.z]);
     this.nearList = [];
     this.lodStamp = 0;
     this.lodAt = null; // camera position at the last re-sort
+    this.lodTarget = new THREE.Vector3(); // view target at the last re-sort
+    this.pack = { lit: false, at: new THREE.Vector3(), dir: new THREE.Vector3() }; // the light at the last pack
     this.dirtyBufs = new Set();
     this.falling = new Set();
+    for (const tr of sim.trees) this.forest[tr.type].far[tr.farSlot] = tr;
     for (const tr of sim.trees) this.setTree(tr);
 
     // stumps & felled logs (pooled)
@@ -240,31 +275,56 @@ export class VegetationView {
     this.dirtyBufs.add(buf);
   }
 
-  // Re-sort trees into full detail / low-poly round camera position p (only trees within NEAR_OUT can be near).
-  sortTrees(p) {
+  // Re-sort trees into full detail / low-poly round camera position p and view target t (only trees within NEAR_OUT
+  // of p or FOCUS_OUT of t can be near), then pack the full-detail ones for light.
+  sortTrees(p, t, light) {
     const T = this.sim.terrain, trees = this.sim.trees, stamp = ++this.lodStamp, next = [];
-    within(this.treeCells, p.x, p.z, NEAR_OUT, (i) => {
+    const take = (i) => {
       const tr = trees[i];
-      if (Math.hypot(tr.x - p.x, T.heightAt(tr.x, tr.z) - p.y, tr.z - p.z) < (tr.near ? NEAR_OUT : NEAR_IN)) { tr.lod = stamp; next.push(tr); }
-    });
-    const slot = (tr) => tr.id * 16;
-    for (const tr of this.nearList) {
-      if (tr.lod === stamp) continue;
-      tr.near = false;
-      this.forest[tr.type].farCrown.instanceMatrix.array.set(this.mat.subarray(slot(tr), slot(tr) + 16), tr.farSlot * 16);
-    }
-    const n = [0, 0, 0];
+      if (tr.lod === stamp) return; // inside both the camera's and the target's range
+      if (Math.hypot(tr.x - p.x, T.heightAt(tr.x, tr.z) - p.y, tr.z - p.z) < (tr.near ? NEAR_OUT : NEAR_IN)
+        || Math.max(Math.abs(tr.x - t.x), Math.abs(tr.z - t.z)) < (tr.near ? FOCUS_OUT : FOCUS_IN)) { tr.lod = stamp; next.push(tr); }
+    };
+    within(this.treeCells, p.x, p.z, NEAR_OUT, take);
+    within(this.treeCells, t.x, t.z, FOCUS_OUT, take);
+    const put = (tr, s) => { tr.farSlot = s; this.forest[tr.type].far[s] = tr; this.forest[tr.type].farCrown.instanceMatrix.array.set(this.mat.subarray(tr.id * 16, tr.id * 16 + 16), s * 16); };
+    for (const tr of this.nearList) if (tr.lod !== stamp) { tr.near = false; put(tr, this.forest[tr.type].far.length); }
     for (const tr of next) {
-      const f = this.forest[tr.type];
-      if (!tr.near) { tr.near = true; f.farCrown.instanceMatrix.array.set(HIDE, tr.farSlot * 16); }
-      tr.nearSlot = n[tr.type]++;
-      f.crown.instanceMatrix.array.set(this.mat.subarray(slot(tr), slot(tr) + 16), tr.nearSlot * 16);
+      if (tr.near) continue;
+      tr.near = true;
+      const far = this.forest[tr.type].far, last = far.pop();
+      if (last !== tr) put(last, tr.farSlot);
+    }
+    for (const f of this.forest) {
+      f.farCrown.count = f.far.length;
+      if (f.farTrunk) f.farTrunk.count = f.far.length;
+      const b = f.farCrown.instanceMatrix;
+      b.clearUpdateRanges(); b.needsUpdate = true; this.dirtyBufs.delete(b);
+    }
+    this.nearList = next;
+    this.packNear(light);
+  }
+
+  // Copy the full-detail trees into their meshes, those that can cast a shadow for light first (all of them without
+  // one): the shadow pass draws only the first f.casters instances, the main pass all f.near.
+  packNear(light) {
+    const cast = light ? shadowBox(light) : () => true, k = [0, 0, 0];
+    for (const tr of this.nearList) if ((tr.cast = cast(this.mat, tr.id * 16))) k[tr.type]++;
+    const n = [0, 0, 0], m = [...k];
+    for (const tr of this.nearList) {
+      tr.nearSlot = tr.cast ? n[tr.type]++ : m[tr.type]++;
+      this.forest[tr.type].crown.instanceMatrix.array.set(this.mat.subarray(tr.id * 16, tr.id * 16 + 16), tr.nearSlot * 16);
     }
     this.forest.forEach((f, type) => {
-      f.trunk.count = f.crown.count = n[type];
-      for (const m of [f.crown, f.farCrown]) { m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.needsUpdate = true; this.dirtyBufs.delete(m.instanceMatrix); }
+      f.trunk.count = f.crown.count = f.near = m[type];
+      f.casters = k[type];
+      const b = f.crown.instanceMatrix;
+      b.clearUpdateRanges();
+      if (f.near) { b.addUpdateRange(0, f.near * 16); b.needsUpdate = true; } // only the used slots
+      this.dirtyBufs.delete(b);
     });
-    this.nearList = next;
+    this.pack.lit = !!light;
+    if (light) { this.pack.at.copy(light.target.position); this.pack.dir.subVectors(light.position, light.target.position).normalize(); }
   }
 
   // Flowers, bushes and rocks keep every matrix (and colour) and copy into their mesh only those within SMALL_R of
@@ -507,7 +567,8 @@ export class VegetationView {
     scene.add(mesh);
   }
 
-  update(dt, camTarget, camPos) {
+  // light: the shadow-casting DirectionalLight (sky.light); without one every full-detail tree casts a shadow
+  update(dt, camTarget, camPos, light) {
     const sim = this.sim;
     let pools = false;
     if (sim.dirtyTrees.size) {
@@ -516,13 +577,15 @@ export class VegetationView {
       pools = true;
     }
     for (const tr of this.falling) this.setTree(tr, sim.t);
-    if (!this.lodAt || this.lodAt.distanceTo(camPos) > STEP) {
+    const pk = this.pack, dir = light && new THREE.Vector3().subVectors(light.position, light.target.position).normalize();
+    if (!this.lodAt || this.lodAt.distanceTo(camPos) > STEP || this.lodTarget.distanceTo(camTarget) > STEP) {
       (this.lodAt ??= new THREE.Vector3()).copy(camPos);
-      this.sortTrees(camPos);
+      this.lodTarget.copy(camTarget);
+      this.sortTrees(camPos, camTarget, light);
       this.placeRing(this.bushRing, camPos);
       this.placeRing(this.flowerRing, camPos);
       this.placeRing(this.rockRing, camPos);
-    }
+    } else if (pk.lit !== !!light || (light && (pk.at.distanceTo(light.target.position) > PACK_STEP || pk.dir.dot(dir) < Math.cos(PACK_TURN)))) this.packNear(light);
     for (const b of this.dirtyBufs) {
       if (b.updateRanges.length > 32) b.clearUpdateRanges(); // many trees at once: one whole upload
       b.needsUpdate = true;
