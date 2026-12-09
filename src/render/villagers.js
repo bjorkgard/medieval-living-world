@@ -451,7 +451,8 @@ function makeShip() {
         quads(outer, [[a, b, c, d, hint]]);
         if (j) quads(outer, [[a, b, hullRow(q, j, side), hullRow(p, j, side), [side, -1, 0]]]); // the lap's lower lip
         const inset = (r, k) => (k === 4 ? r : [r[0] * 0.95, r[1] + 0.04, r[2]]);
-        quads(inner, [[inset(a, j), inset(b, j), inset(c, j + 1), inset(d, j + 1), hint.map((h) => -h)]]);
+        // inner rows unlapped, so each inner strake meets the one below (lapped rows left a see-through seam)
+        quads(inner, [[inset(hullRow(p, j, side), j), inset(hullRow(q, j, side), j), inset(c, j + 1), inset(d, j + 1), hint.map((h) => -h)]]);
       }
     K.add(P, shipGeo(outer), j % 2 ? 0xb08a62 : 0x9a7450);
     K.add(P, shipGeo(inner), 0x8a6848);
