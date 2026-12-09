@@ -1,4 +1,5 @@
-// HUD overlay: chronicle (year/season/day/population), resources, speed + fullscreen, event log, toasts.
+// HUD overlay: chronicle (year/season/day/population) with the village picker, resources, speed + fullscreen,
+// event log, toasts.
 import { SEASONS, YEAR } from '../sim/defs.js';
 
 const RES = [
@@ -9,11 +10,19 @@ const RES = [
 ];
 const WEATHER = { clear: 'clear', cloudy: 'overcast', rain: 'rain', snow: 'snowfall' };
 
+// The next village index d (+1 / -1) steps from i among n, wrapping round.
+export const cycle = (i, n, d) => (((i + d) % n) + n) % n;
+
 export class UI {
-  constructor(root, onSpeed) {
+  constructor(root, onSpeed, onSelect) {
     root.innerHTML = `
       <div id="chron" class="panel">
-        <div class="title" data-k="title"></div>
+        <div class="pick">
+          <button class="arr" data-step="-1" aria-label="Previous village" title="Previous village ([)">‹</button>
+          <button class="h title" data-k="title" aria-expanded="false" title="Pick a village" disabled></button>
+          <button class="arr" data-step="1" aria-label="Next village" title="Next village (])">›</button>
+        </div>
+        <div class="list" data-k="list" hidden></div>
         <div class="year" data-k="year"></div>
         <div class="season" data-k="season"></div>
         <div class="meta" data-k="meta"></div>
@@ -55,6 +64,26 @@ export class UI {
       });
     }
     this.logEl = root.querySelector('#log');
+    // Village picker: the shown village is this.selected; arrows step, the title opens the list.
+    this.selected = 0;
+    this.n = 0;
+    this.onSelect = onSelect;
+    this.chron = root.querySelector('#chron');
+    for (const b of root.querySelectorAll('[data-step]')) b.addEventListener('click', () => this.select(cycle(this.selected, this.n, +b.dataset.step)));
+    this.el('title').addEventListener('click', () => this.openList(this.el('list').hidden));
+    this.el('list').addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) this.select(+b.dataset.i); });
+  }
+
+  // Show village i in the HUD and fly there (also when it is already shown: re-frames it). Returns the flight's promise.
+  select(i) {
+    this.selected = i;
+    this.openList(false);
+    return this.onSelect(i);
+  }
+
+  openList(on) {
+    this.el('list').hidden = !on;
+    this.el('title').setAttribute('aria-expanded', String(on));
   }
 
   toggleFullscreen() {
@@ -81,8 +110,21 @@ export class UI {
   }
 
   update(sim) {
-    const v = sim.villages[0]; // the village the HUD shows (the first, until one can be picked)
+    const v = sim.villages[this.selected];
     this.el('title').textContent = `Chronicle of ${v.name}`;
+    if (sim.villages.length !== this.n) { // a village was founded: it joins the list, the selection stays
+      this.n = sim.villages.length;
+      this.chron.classList.toggle('multi', this.n > 1);
+      this.el('title').disabled = this.n < 2;
+      this.el('list').innerHTML = sim.villages.map((x, i) => `<button data-i="${i}"><span></span><b></b></button>`).join('');
+    }
+    sim.villages.forEach((x, i) => {
+      const b = this.el('list').children[i];
+      b.firstChild.textContent = x.name;
+      b.lastChild.textContent = x.villagers.length;
+      b.classList.toggle('on', i === this.selected);
+      b.setAttribute('aria-current', String(i === this.selected));
+    });
     const s = sim.seasonIndex();
     this.el('year').textContent = `Year ${sim.year()}`;
     const f = sim.dayFrac();

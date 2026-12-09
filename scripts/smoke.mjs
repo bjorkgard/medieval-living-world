@@ -9,6 +9,8 @@
 // event and runs on until he stands muddy in the stocks by day, then lets the director look at him.
 // --found sends settlers out once the first village has 8 villagers and its store can spare their kit (run on in
 // the page), runs on until the new village has its camp, then does the timed run with both villages.
+// --select <i> (after --found) frames village 0, then picks village i in the HUD, waits for the camera to land, checks
+// the HUD title and the camera, saves select-<i>.png and prints frame-time p95 idle vs during the flight.
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +22,7 @@ const SHOTS = arg('--shots', '');
 const ADVANCE = +arg('--advance', 0);
 const FOCUS = arg('--focus', '').split(',').filter(Boolean);
 const FOUND = process.argv.includes('--found');
+const SELECT = arg('--select', '');
 const CHROME = arg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const PORT = 5199, DBG = 9339;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,6 +94,30 @@ async function main() {
     })()`) || '{}');
     console.log('found:', JSON.stringify(r));
     if (!(r.villages >= 2 && r.camp?.includes('tent') && r.camp?.includes('stockpile'))) errors.push('FOUND no new village with a camp');
+  }
+  if (SELECT !== '') {
+    const r = JSON.parse(await evalJS(`(async () => {
+      const V = window.__view, n = ${+SELECT}, v = V.sim.villages[n];
+      if (!v) return JSON.stringify({ error: 'no village ' + n });
+      // rAF intervals (ms) until stop() returns true, the first one dropped (it starts mid-frame)
+      const frames = (stop) => new Promise((res) => { const d = []; let l = -1; const f = (now) => { if (l >= 0) d.push(now - l); l = now; if (stop(d)) res(d); else requestAnimationFrame(f); }; requestAnimationFrame(f); });
+      const p95 = (d) => { const s = [...d].sort((a, b) => a - b); return +s[Math.floor(s.length * 0.95)].toFixed(1); };
+      await V.select(0);
+      const idle = await frames((d) => d.reduce((a, b) => a + b, 0) > 3000);
+      const t0 = performance.now(), from = V.controls.target.clone();
+      const landing = V.select(n);
+      let landed = null;
+      landing.then((x) => { landed = x; });
+      const fly = await frames(() => landed !== null);
+      const t = V.controls.target, c = V.camera.position;
+      return JSON.stringify({ village: n, name: v.name, landed, flownM: Math.round(Math.hypot(t.x - from.x, t.z - from.z)), secs: +((performance.now() - t0) / 1000).toFixed(1),
+        offCentre: +Math.hypot(t.x - v.center.x, t.z - v.center.z).toFixed(1), camOverGround: +(c.y - Math.max(0, V.sim.groundY(c.x, c.z))).toFixed(1),
+        title: document.querySelector('#chron .title').textContent, idleP95: p95(idle), flightP95: p95(fly), idleN: idle.length, flightN: fly.length });
+    })()`) || '{}');
+    console.log('select:', JSON.stringify(r));
+    if (!r.landed || r.title !== 'Chronicle of ' + r.name || !(r.offCentre < 10)) errors.push('SELECT camera or HUD not on village ' + SELECT);
+    await sleep(1500);
+    await shot('select-' + SELECT);
   }
   await evalJS(`document.querySelector('button[data-speed="5"]').click()`);
   const t0 = Date.now();

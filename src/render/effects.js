@@ -180,7 +180,7 @@ export class Effects {
   }
 
   update(dt, simDt, time, ctx) {
-    const { night, weather, wind, camTarget, season, seasonFrac, snow } = ctx;
+    const { night, weather, wind, camTarget, home, season, seasonFrac, snow } = ctx;
     const sim = this.sim;
     const ws = 0.4 + wind.speed * 1.6, windV = _windV;
     windV[0] = Math.cos(wind.dir) * ws; windV[1] = Math.sin(wind.dir) * ws;
@@ -321,13 +321,13 @@ export class Effects {
     }
     this.leaves.instanceMatrix.needsUpdate = true;
 
-    // birds, over the first village
+    // birds, over the selected village
     this.birds.visible = night < 0.6;
     let bi = 0;
     for (const f of this.flocks) {
       const t = time * f.sp + f.ph;
-      const cx = sim.villages[0].center.x + Math.cos(t) * f.r + Math.sin(t * 2.3) * f.r * 0.3;
-      const cz = sim.villages[0].center.z + Math.sin(t * 1.3) * f.r;
+      const cx = home.x + Math.cos(t) * f.r + Math.sin(t * 2.3) * f.r * 0.3;
+      const cz = home.z + Math.sin(t * 1.3) * f.r;
       const cy = T.heightAt(cx, cz) * 0.3 + f.h + Math.sin(t * 3) * 4;
       const hx = -Math.sin(t) * f.r + Math.cos(t * 2.3) * f.r * 0.69, hz = Math.cos(t * 1.3) * f.r * 1.3;
       const head = Math.atan2(hx, hz);

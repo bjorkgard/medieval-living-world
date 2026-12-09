@@ -17,7 +17,8 @@ import { BuildingsView } from './render/buildings.js';
 import { VillagersView } from './render/villagers.js';
 import { FieldsView } from './render/fields.js';
 import { EventsView } from './render/events.js';
-import { UI } from './ui/ui.js';
+import { UI, cycle } from './ui/ui.js';
+import { flyAt, flyTime, FLY_MARGIN } from './render/fly.js';
 
 const seed = (Math.random() * 2 ** 31) >>> 0;
 const sim = createSimulation(seed);
@@ -49,11 +50,17 @@ const events = new EventsView(scene, sim, effects);
 
 // camera: on the land side of the camp, looking over it toward the water
 const site = sim.site;
-const g = sim.waterGrad(site.x, site.z);
 const controls = new OrbitControls(camera, renderer.domElement);
+const ground = (x, z) => Math.max(sim.groundY(x, z), 0); // what the camera is kept above (frame())
+// The pose framing a village at (x, z): { t: orbit target, p: camera position } as [x, y, z].
+function framing(x, z) {
+  const g = sim.waterGrad(x, z), y = sim.terrain.heightAt(x, z), px = x - g[0] * 48 + g[1] * 22, pz = z - g[1] * 48 - g[0] * 22;
+  return { t: [x + g[0] * 6, y, z + g[1] * 6], p: [px, Math.max(y + 30, ground(px, pz) + FLY_MARGIN), pz] };
+}
 function startPose() {
-  controls.target.set(site.x + g[0] * 6, sim.terrain.heightAt(site.x, site.z), site.z + g[1] * 6);
-  camera.position.set(site.x - g[0] * 48 + g[1] * 22, site.y + 30, site.z - g[1] * 48 - g[0] * 22);
+  const { t, p } = framing(site.x, site.z);
+  controls.target.set(...t);
+  camera.position.set(...p);
 }
 startPose();
 controls.enableDamping = true;
@@ -66,7 +73,11 @@ controls.zoomSpeed = 1.2;
 controls.update();
 
 let speed = 1;
-const ui = new UI(document.getElementById('ui'), (s) => setSpeed(s));
+const ui = new UI(document.getElementById('ui'), (s) => setSpeed(s), (i) => {
+  const p = flyTo(i);
+  ui.update(sim);
+  return p;
+});
 function setSpeed(s) {
   speed = s;
   ui.setSpeed(s);
@@ -77,6 +88,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '2') setSpeed(2);
   if (e.key === '3' || e.key === '5') setSpeed(5);
   if (e.key === 'f' || e.key === 'F') ui.toggleFullscreen();
+  if ((e.key === '[' || e.key === ']') && sim.villages.length > 1) ui.select(cycle(ui.selected, sim.villages.length, e.key === ']' ? 1 : -1));
 });
 
 function resize() {
@@ -103,13 +115,14 @@ function seasonCurves(s) {
 }
 
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
-// dev-only hook for visual checks; found() sends settlers out of the largest village now
-if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose };
+// dev-only hook for visual checks; found() sends settlers out of the largest village now; select(i) picks village i
+// and resolves when the camera has flown there (true) or the flight was cut short (false)
+if (import.meta.env.DEV) window.__view = { camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose, select: (i) => ui.select(i), flying: () => !!flight };
 
 // Dev camera poses for render cost checks (renderer.info): start = the opening view, overview = the map centre from
 // the farthest zoom, forest = low across the densest wood, looking away from the first site.
 function pose(name) {
-  userKey = sim.focus()?.key ?? null; // keep the director off
+  userKey = focus()?.key ?? null; // keep the director off
   if (name === 'start') startPose();
   else if (name === 'overview') {
     controls.target.set(0, Math.max(0, sim.terrain.heightAt(0, 0)), 0);
@@ -128,10 +141,35 @@ function pose(name) {
   controls.update();
 }
 
-// Camera director: flies to a village event (or the wedding feast) at a closer zoom and follows it. Grabbing the
-// controls hands the camera back until the next event; the camera stays where it is when the event ends.
+// Camera director: flies to an event (or the wedding feast) of the selected village at a closer zoom and follows it.
+// Grabbing the controls hands the camera back until the next event; the camera stays where it is when the event ends.
 let userKey = null;
-for (const type of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(type, () => { userKey = sim.focus()?.key ?? null; }, { passive: true });
+const focus = () => sim.villages[ui.selected].focus();
+for (const type of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(type, () => { userKey = focus()?.key ?? null; endFlight(false); }, { passive: true });
+
+// Fly-to on picking a village: the director is off while it flies; landing (like grabbing the controls) leaves the
+// village's running event to the viewer, the director takes the next one.
+let flight = null;
+function flyTo(i) {
+  endFlight(false);
+  const c = sim.villages[i].center, t = controls.target, p = camera.position, b = framing(c.x, c.z);
+  const a = { t: [t.x, t.y, t.z], p: [p.x, p.y, p.z] };
+  let done;
+  const landed = new Promise((r) => { done = r; });
+  flight = { a, b, u: 0, dur: flyTime(Math.hypot(b.t[0] - a.t[0], b.t[2] - a.t[2])), done };
+  return landed;
+}
+function fly(dt) {
+  flight.u = Math.min(1, flight.u + dt / flight.dur);
+  const { t, p } = flyAt(flight.a, flight.b, flight.u, ground);
+  controls.target.set(...t);
+  camera.position.set(...p);
+  if (flight.u === 1) { userKey = focus()?.key ?? null; endFlight(true); }
+}
+function endFlight(landed) {
+  flight?.done(landed);
+  flight = null;
+}
 const _goal = new THREE.Vector3();
 const shot = { key: null, a: 0, next: 0 }; // the side the director films from, re-checked every few seconds
 // Buildings and standing trees between the focus and a camera at azimuth a (as the smoke script frames its shots).
@@ -144,7 +182,7 @@ function blocked(f, a, d, p) {
   return hits;
 }
 function direct(dt) {
-  const f = sim.focus();
+  const f = focus();
   if (!f || f.key === userKey) return;
   const k = 1 - Math.exp(-dt * 1.2), t = controls.target;
   t.lerp(_goal.set(f.x, Math.max(0, sim.groundY(f.x, f.z)) + 1, f.z), k);
@@ -202,8 +240,9 @@ function frame(now) {
   const wet = sim.weather.kind === 'rain' ? sim.weather.precip : 0;
   G.uWet.value += (wet - G.uWet.value) * Math.min(1, dt * 0.3);
 
-  direct(dt);
+  if (!flight) direct(dt);
   controls.update();
+  if (flight) fly(dt); // after the controls, so their damping and distance clamp never bend the path
   // keep the camera above ground and the target on the map
   const t = controls.target;
   t.x = clamp(t.x, -HALF + 21, HALF - 21);
@@ -226,7 +265,7 @@ function frame(now) {
   fields.update();
   events.update(time);
   effects.update(dt, dt * speed, time, {
-    night: sky.night, weather: sim.weather, wind: windState, camTarget, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
+    night: sky.night, weather: sim.weather, wind: windState, camTarget, home: sim.villages[ui.selected].center, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
   });
   updateMaterials(sky.night, time);
 
