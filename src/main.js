@@ -139,10 +139,17 @@ if (import.meta.env.DEV) window.__view = {
 };
 
 // Dev camera poses for render cost checks (renderer.info): start = the opening view, overview = the map centre from
-// the farthest zoom, forest = low across the densest wood, looking away from the first site.
+// the farthest zoom, forest = low across the densest wood, looking away from the first site, zoom<d> = the first
+// village framed as on picking it, d m out (zoom200, zoom400).
 function pose(name) {
   userKey = focus()?.key ?? null; // keep the director off
+  const zoom = /^zoom(\d+)$/.exec(name);
   if (name === 'start') startPose();
+  else if (zoom) {
+    const c = sim.villages[0].center, { t, p } = framing(c.x, c.z);
+    controls.target.set(...t);
+    camera.position.set(...p).sub(controls.target).setLength(+zoom[1]).add(controls.target);
+  }
   else if (name === 'overview') {
     controls.target.set(0, Math.max(0, sim.terrain.heightAt(0, 0)), 0);
     camera.position.set(0, 360, 216);
@@ -279,7 +286,7 @@ function frame(now) {
   vegetation.grassUniforms.uGrassA.value.copy(terrain.uniforms.uGrassA.value);
   vegetation.grassUniforms.uGrassB.value.copy(terrain.uniforms.uGrassB.value);
   buildings.update(dt, time);
-  vegetation.update(dt, t, camera.position);
+  vegetation.update(dt, t, camera.position, sky.light);
   villagers.update(dt, camera);
   fields.update();
   events.update(time);
