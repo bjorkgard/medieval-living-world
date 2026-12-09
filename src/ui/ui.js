@@ -76,6 +76,8 @@ export class UI {
     for (const b of root.querySelectorAll('[data-step]')) b.addEventListener('click', () => this.select(cycle(this.selected, this.n, +b.dataset.step)));
     this.el('title').addEventListener('click', () => this.openList(this.el('list').hidden));
     this.el('list').addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) this.select(+b.dataset.i); });
+    // a press anywhere but the title or the list closes the list (capture: the canvas handlers see it too)
+    document.addEventListener('pointerdown', (e) => { if (!this.el('list').hidden && !e.target.closest?.('[data-k="title"], [data-k="list"]')) this.openList(false); }, true);
   }
 
   // Show village i in the HUD and fly there (also when it is already shown: re-frames it). Returns the flight's promise.
