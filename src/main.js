@@ -118,10 +118,24 @@ function seasonCurves(s) {
 Object.defineProperty(window, '__world', { get: () => sim.snapshot(), configurable: true });
 // dev-only hook for visual checks; found() sends settlers out of the largest village now; select(i) picks village i
 // and resolves when the camera has flown there (true) or the flight was cut short (false); cart() sends a horse cart
-// from the first village that can now (market, stable, free horse, something wanted elsewhere), or returns one out
+// from the first village that can now (market, stable, free horse, something wanted elsewhere), or returns one out;
+// harbor() builds a complete harbor (and so its ship) in the first village without one that has sea shore within
+// 150 m and returns its name (null: none); ship() sends a ship from the first harbor village that can now (or returns
+// one out); lighthouse() builds a complete lighthouse in the first harbor village without one and returns its name
+const finish = (v, type, reach) => {
+  const p = v.findPlot(type, undefined, reach);
+  if (!p) return null;
+  const b = v.addBuilding(type, p.x, p.z, p.rot, 4);
+  if (b.model === 'harbor') v.planPier(b, true);
+  v.addWork(b, 1e9);
+  return v.name;
+};
 if (import.meta.env.DEV) window.__view = {
   camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose,
   select: (i) => ui.select(i), flying: () => !!flight, cart: () => sim.villages.reduce((c, v) => c || v.cart || v.sendCart(true), null),
+  harbor: () => sim.villages.reduce((n, v) => n || (!v.buildings.some((b) => b.type === 'harbor') && finish(v, 'harbor', 150)), null),
+  ship: () => sim.villages.reduce((t, v) => t || v.voyage || v.sendShip(true), null),
+  lighthouse: () => sim.villages.reduce((n, v) => n || (v.complete('harbor') && !v.buildings.some((b) => b.type === 'lighthouse') && finish(v, 'lighthouse')), null),
 };
 
 // Dev camera poses for render cost checks (renderer.info): start = the opening view, overview = the map centre from
@@ -270,7 +284,7 @@ function frame(now) {
   fields.update();
   events.update(time);
   effects.update(dt, dt * speed, time, {
-    night: sky.night, weather: sim.weather, wind: windState, camTarget, home: sim.villages[ui.selected].center, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
+    night: sky.night, weather: sim.weather, wind: windState, camTarget, cam: camera.position, home: sim.villages[ui.selected].center, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
   });
   updateMaterials(sky.night, time);
 

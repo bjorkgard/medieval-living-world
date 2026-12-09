@@ -22,8 +22,9 @@ const SETTLER_WEAR = 5; // a founding party, with its bundles and beasts, wears 
 // CART_WEAR times as much as feet, so trading villages get a road between them.
 const CART_SPEED = 1.6, CART_WEAR = 3, CART_REST = 8; // rest: seconds the cart stands at the other village's depot
 const MOUNT_SPEED = { ride: RIDE_SPEED, cart: CART_SPEED };
-// Settlers on their way and carters on a trip are out of their village's events, weddings, hikes and job counts.
-export const away = (v) => !!(v.settle || v.cart);
+// Settlers on their way, carters on a trip and a ship's crew are out of their village's events, weddings, hikes and
+// job counts.
+export const away = (v) => !!(v.settle || v.cart || v.ship);
 
 export function updateVillager(sim, v, dt) {
   v.animT += dt;
@@ -154,6 +155,13 @@ export function runAction(sim, v, a, dt) {
       return null;
     }
     case 'do': return a.fn() === false ? 'fail' : 'done';
+    case 'aboard': { // on the trade ship's deck (trade.js sailShip moves it) until the voyage is over
+      const s = a.ship, off = a.trip.crew.indexOf(v) ? -3.2 : 2.4;
+      v.x = s.x + Math.sin(s.heading) * off; v.z = s.z + Math.cos(s.heading) * off;
+      v.heading = s.heading;
+      v.anim = 'idle';
+      return a.trip.phase === 'done' ? 'done' : null;
+    }
     case 'hide': { // a baby indoors
       v.visible = false;
       v.anim = 'idle';
@@ -206,6 +214,7 @@ export function runAction(sim, v, a, dt) {
 function planTask(sim, v) {
   if (v.settle) return settleTask(sim, v);
   if (v.cart) v.cart = 0; // a trip's task ended without cartHome (cannot happen; never leave him away for good)
+  if (v.ship) v.ship = 0; // likewise a voyage's crew
   if (v.arriving) {
     v.arriving = false;
     const c = sim.center;
@@ -272,6 +281,24 @@ export function cartTask(sim, v, trip) {
     ...returnAnimal(sim, v, stable),
     doit(end(false)),
   ], () => { if (sim.cart === trip) end(true)(); });
+}
+
+// A ship's crew (trade.js sendShip): walk out along the quay and board; aboard for the voyage, by day and night;
+// ashore at the quay's end once the ship is home and back to land. Lost before the ship sails: the voyage is off.
+export function crewTask(sim, v, trip) {
+  const h = trip.harbor, [sx, sz] = sim.toWorld(h, 0, -h.d / 2 - 0.6);
+  const ashore = () => { v.aboard = false; [v.x, v.z] = h.pierEnd; };
+  return task([
+    go(sx, sz),
+    walk(...h.pierEnd),
+    doit(() => { trip.aboard.add(v.id); v.aboard = true; }),
+    { k: 'aboard', trip, ship: sim.ship },
+    doit(ashore),
+    walk(sx, sz),
+  ], () => {
+    if (v.aboard) ashore();
+    if (sim.voyage === trip && trip.phase === 'board') sim.shipHome(trip, true);
+  });
 }
 
 function homeDoor(sim, h) { return h.type === 'tent' ? sim.toWorld(h, 0, h.d / 2 + 0.8) : sim.doorOf(h); }

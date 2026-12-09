@@ -176,6 +176,36 @@ export class Terrain {
       this.water[k] = river ? WATER_RIVER : WATER_DEEP;
     }
     this.computeWaterDist();
+    this.computeSea();
+  }
+
+  // sea: deep water joined to the map edge (lakes and the river are not). seaNav: sea cells whose 8 neighbours are
+  // sea too, where a ship may sail (a cell's clearance from the shore).
+  computeSea() {
+    const NN = N * N, sea = new Uint8Array(NN), q = new Int32Array(NN);
+    let tail = 0;
+    for (let k = 0; k < NN; k++) {
+      const i = k % N, j = (k / N) | 0;
+      if ((i === 0 || j === 0 || i === N - 1 || j === N - 1) && this.water[k] === WATER_DEEP) { sea[k] = 1; q[tail++] = k; }
+    }
+    for (let head = 0; head < tail; head++) {
+      const k = q[head], i = k % N, j = (k / N) | 0;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const ni = i + di, nj = j + dj, nk = nj * N + ni;
+        if (ni < 0 || nj < 0 || ni >= N || nj >= N || sea[nk] || this.water[nk] !== WATER_DEEP) continue;
+        sea[nk] = 1;
+        q[tail++] = nk;
+      }
+    }
+    const nav = new Uint8Array(NN);
+    for (let j = 1; j < N - 1; j++)
+      for (let i = 1; i < N - 1; i++) {
+        let ok = 1;
+        for (let dj = -1; dj <= 1 && ok; dj++) for (let di = -1; di <= 1 && ok; di++) ok = sea[(j + dj) * N + i + di];
+        nav[j * N + i] = ok;
+      }
+    this.sea = sea;
+    this.seaNav = nav;
   }
 
   // Chessboard distance (cells) to the nearest water cell, capped at 255.

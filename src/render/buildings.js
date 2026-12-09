@@ -187,6 +187,7 @@ class VillageBuildings {
       smoke: (m.smoke || []).map(toWorld),
       sparks: (m.sparks || []).map(toWorld),
       lights: (m.lights || []).map(toWorld),
+      beacon: m.beacon && toWorld(m.beacon),
     };
     const r = Math.hypot(b.w, b.d) / 2 + 1;
     this.vegetation.clearArea(b.x - r, b.z - r, b.x + r, b.z + r);
@@ -213,6 +214,7 @@ class VillageBuildings {
       for (const p of view.world.smoke) this.effects.addSmoke(p, b);
       for (const p of view.world.sparks) this.effects.addSparks(p, b);
       for (const p of view.world.lights) this.effects.addLight(p, b.model === 'smithy' ? 0xff6a20 : 0xffb060, b.model === 'smithy' ? 'forge' : 'lantern', b);
+      if (view.world.beacon) this.effects.addBeacon(view.world.beacon, b);
     }
     view.stage = st;
   }

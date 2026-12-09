@@ -21,6 +21,7 @@ export function initMaterials(tex) {
     window: new THREE.MeshStandardMaterial({ color: 0x3a4652, emissive: 0xffa040, emissiveIntensity: 0, roughness: 0.15, metalness: 0.4 }),
     windowDim: new THREE.MeshStandardMaterial({ color: 0x323c46, emissive: 0xff9030, emissiveIntensity: 0, roughness: 0.15, metalness: 0.4 }),
     glow: new THREE.MeshStandardMaterial({ color: 0x401000, emissive: 0xff5a10, emissiveIntensity: 2, roughness: 1 }),
+    beacon: new THREE.MeshStandardMaterial({ color: 0x2a1a10, emissive: 0xff7a20, emissiveIntensity: 0, roughness: 1 }), // a lighthouse fire, lit by night
     water: new THREE.MeshStandardMaterial({ color: 0x2a4a55, roughness: 0.1 }),
   };
   return MATS;
@@ -30,6 +31,7 @@ export function updateMaterials(night, t) {
   MATS.window.emissiveIntensity = night * 2.4;
   MATS.windowDim.emissiveIntensity = night * 1.2 + Math.sin(t * 7) * 0.05 * night;
   MATS.glow.emissiveIntensity = 2.2 + Math.sin(t * 9) * 0.4 + Math.sin(t * 23) * 0.2;
+  MATS.beacon.emissiveIntensity = night * (2.6 + Math.sin(t * 8) * 0.4);
   void G;
 }
 
@@ -131,7 +133,7 @@ export class Kit {
       for (const g of list) g.dispose();
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = !(mat === MATS.window || mat === MATS.windowDim || mat === MATS.glow);
+      mesh.castShadow = !(mat === MATS.window || mat === MATS.windowDim || mat === MATS.glow || mat === MATS.beacon);
       mesh.receiveShadow = true;
       grp.add(mesh);
     }

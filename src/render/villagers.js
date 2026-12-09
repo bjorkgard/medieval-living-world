@@ -402,6 +402,96 @@ function makeBoat() {
   return { root, oars };
 }
 
+// A cog, the harbor's trade ship (sim/trade.js): a closed clinker hull (four strakes a side, each lapped outside the
+// one below) whose sheer rises to a raised, tapered bow and stern, a deck, a castle at the stern, one mast and yard,
+// and a square sail that hangs from the yard and is scaled up to set it (furled in port). Two draw calls (one in the
+// shadow pass). Bow along +z.
+const SHIP_DECK = 1.25, YARD_Y = 10.5;
+const HULL_Z = [-6.2, 7.8], HULL_B = 2.05; // stern and stem post at the sheer, half beam
+const HULL_RAKE = 0.8; // the keel's length over the sheer's: stem and sternpost lean out as they rise
+const ROW_H = [0, 0.16, 0.42, 0.7, 1], ROW_W = [0, 0.72, 0.94, 1, 1.03]; // a section's rows: height and width fractions
+// Station t (0 stern .. 1 bow): keel and sheer heights (both curve up to the ends) and half beam (0 at the posts).
+function hullStation(t) {
+  const u = 2 * t - 1;
+  return { u, lo: -0.5 + 1.1 * Math.abs(u) ** 3, hi: 2.1 + 1.5 * u * u + 0.3 * Math.max(0, u) ** 2, w: HULL_B * Math.max(0, 1 - Math.abs(u) ** 1.9) ** 0.8 };
+}
+// z at station st, f of the way up from keel to sheer
+const hullZ = (st, f) => (HULL_Z[0] + HULL_Z[1]) / 2 + (st.u * (HULL_Z[1] - HULL_Z[0]) / 2) * (HULL_RAKE + (1 - HULL_RAKE) * f);
+function hullRow(st, j, side, lap = 0) {
+  return [side * (st.w * ROW_W[j] + (j ? lap : 0)), st.lo + (st.hi - st.lo) * ROW_H[j], hullZ(st, ROW_H[j])];
+}
+// Triangles of quads a-b-c-d, wound to face along hint (an outward direction).
+function quads(out, list) {
+  for (const [a, b, c, d, hint] of list) {
+    const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const tris = n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] >= 0 ? [a, b, c, a, c, d] : [a, c, b, a, d, c];
+    for (const p of tris) out.push(...p);
+  }
+}
+function shipGeo(pos) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const uv = [];
+  for (let i = 0; i < pos.length; i += 3) uv.push(pos[i + 2] / 1.5, pos[i + 1] / 1.5);
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return g;
+}
+function makeShip() {
+  const K = new Kit(), P = MATS.planks, S = 14;
+  const st = Array.from({ length: S + 1 }, (_, i) => hullStation(i / S));
+  // each strake outside (lapped 5 cm over the one below) and inside (5% in, meeting the outside at the sheer)
+  for (let j = 0; j < 4; j++) {
+    const outer = [], inner = [];
+    for (let i = 0; i < S; i++)
+      for (const side of [-1, 1]) {
+        const [p, q] = [st[i], st[i + 1]];
+        const a = hullRow(p, j, side, 0.05), b = hullRow(q, j, side, 0.05), c = hullRow(q, j + 1, side), d = hullRow(p, j + 1, side);
+        const hint = [side, (a[1] + c[1]) / 2 - 1.4, 0];
+        quads(outer, [[a, b, c, d, hint]]);
+        if (j) quads(outer, [[a, b, hullRow(q, j, side), hullRow(p, j, side), [side, -1, 0]]]); // the lap's lower lip
+        const inset = (r, k) => (k === 4 ? r : [r[0] * 0.95, r[1] + 0.04, r[2]]);
+        // inner rows unlapped, so each inner strake meets the one below (lapped rows left a see-through seam)
+        quads(inner, [[inset(hullRow(p, j, side), j), inset(hullRow(q, j, side), j), inset(c, j + 1), inset(d, j + 1), hint.map((h) => -h)]]);
+      }
+    K.add(P, shipGeo(outer), j % 2 ? 0xb08a62 : 0x9a7450);
+    K.add(P, shipGeo(inner), 0x8a6848);
+  }
+  // deck: across the hull at deck height
+  const deck = [];
+  const deckF = (p) => (SHIP_DECK - p.lo) / (p.hi - p.lo);
+  const halfAt = (p) => {
+    const f = deckF(p);
+    let j = 0;
+    while (j < 3 && ROW_H[j + 1] < f) j++;
+    const k = Math.min(1, Math.max(0, (f - ROW_H[j]) / (ROW_H[j + 1] - ROW_H[j])));
+    return p.w * (ROW_W[j] + (ROW_W[j + 1] - ROW_W[j]) * k) * 0.95;
+  };
+  for (let i = 0; i < S; i++) {
+    const [p, q] = [st[i], st[i + 1]], wp = halfAt(p), wq = halfAt(q), zp = hullZ(p, deckF(p)), zq = hullZ(q, deckF(q));
+    quads(deck, [[[-wp, SHIP_DECK, zp], [wp, SHIP_DECK, zp], [wq, SHIP_DECK, zq], [-wq, SHIP_DECK, zq], [0, 1, 0]]]);
+  }
+  K.add(P, shipGeo(deck), 0xb09070);
+  // stern castle overhanging the sternpost (clear of the helmsman at -3.2, sim/villagers.js), with its rails
+  const cw = halfAt(hullStation(0.14)) * 2 - 0.1;
+  K.box(P, cw, 1.6, 1.6, 0, SHIP_DECK + 0.8, -4.4, { color: 0xb08a64, ts: 1.5 });
+  for (const s of [-1, 1]) K.box(P, 0.1, 0.6, 1.6, s * (cw / 2 - 0.05), SHIP_DECK + 1.9, -4.4, { color: 0x6a4a34, ts: 1 });
+  K.box(P, cw, 0.6, 0.1, 0, SHIP_DECK + 1.9, -5.15, { color: 0x6a4a34, ts: 1 });
+  K.cyl(P, 0.14, 0.2, YARD_Y + 0.8, 8, 0, (YARD_Y + 0.8) / 2 + 0.3, 0.6, { color: 0x6a5040 }); // mast
+  K.cyl(P, 0.09, 0.09, 7.4, 6, 0, YARD_Y, 0.75, { rz: Math.PI / 2, color: 0x6a5040 }); // yard
+  for (let i = 0; i < 3; i++) K.box(P, 0.7, 0.5, 0.7, -0.8 + i * 0.8, SHIP_DECK + 0.25, 1.8 - (i % 2) * 0.8, { color: 0x9a7a50, ts: 1 }); // cargo
+  const root = new THREE.Group();
+  root.add(K.build());
+  const SK = new Kit();
+  SK.box(MATS.fabric, 6.8, 6.2, 0.06, 0, -3.1, 0, { color: 0xe8dcc0 });
+  SK.box(MATS.fabric, 6.82, 1.2, 0.07, 0, -3.1, 0, { color: 0x9a3a2a }); // a red band
+  const sail = SK.build();
+  sail.children[0].castShadow = false; // keeps the ship to one shadow-pass call
+  sail.position.set(0, YARD_Y - 0.1, 0.9);
+  root.add(sail);
+  return { root, sail };
+}
+
 // ------------- villager poses -------------
 // A pose is a flat set of joint targets. Leg and torso angles are relative to vertical (pose() splits
 // the hip hinge out); arm angles are relative to the chest; tp = tool pitch relative to the chest.
@@ -746,7 +836,7 @@ class VillageFolk {
         this.figs.set(v.id, f);
       }
       // position first: the distance cull must use where the villager is now, not where the figure was last drawn
-      const y = v.inBoat ? 0.35 : sim.groundY(v.x, v.z);
+      const y = v.inBoat ? 0.35 : v.aboard ? SHIP_DECK : sim.groundY(v.x, v.z);
       f.root.position.set(v.x, y, v.z);
       const scale = ageScale(v.age);
       f.root.scale.setScalar(scale);
@@ -756,7 +846,7 @@ class VillageFolk {
       if (!f.root.visible) continue;
       const moved = Math.hypot(v.x - f.last[0], v.z - f.last[1]);
       f.last[0] = v.x; f.last[1] = v.z;
-      const moving = moved > 0.002 && !v.inBoat;
+      const moving = moved > 0.002 && !v.inBoat && !v.aboard;
       const speed = dt > 0 ? moved / dt : 0;
       f.root.rotation.set(v.anim === 'fall' ? 1.4 : 0, v.heading, 0, 'YXZ'); // a dive tips the figure on its face
       this.setProp(f, 'tool', v.tool || (v.task && v.task.tool && v.anim !== 'walk' ? v.task.tool : null));
@@ -822,6 +912,16 @@ class VillageFolk {
       r.root.rotation.set(Math.sin(t * 1.1 + b.id) * 0.04, b.heading, Math.sin(t * 0.9 + b.id) * 0.05);
       const row = b.rowing ? Math.sin(t * 4.5) : 0;
       r.oars.forEach((o, i) => { o.rotation.y = row * 0.6 * (i ? -1 : 1); o.rotation.z = (b.rowing ? Math.cos(t * 4.5) * 0.2 : 0.15) * (i ? -1 : 1); });
+    }
+    const sh = sim.ship;
+    if (sh) {
+      const r = this.ship || (this.ship = makeShip());
+      if (!r.root.parent) this.scene.add(r.root);
+      const t = sim.t;
+      r.root.position.set(sh.x, Math.sin(t * 0.9 + sh.id) * 0.12 - 0.15, sh.z);
+      r.root.rotation.set(Math.sin(t * 0.7 + sh.id) * 0.02 + sh.sail * 0.02, sh.heading, Math.sin(t * 0.55 + sh.id) * 0.035 * (1 + sh.sail), 'YXZ');
+      r.sail.scale.y = 0.08 + 0.92 * sh.sail; // furled to the yard in port
+      r.sail.rotation.x = -0.12 * sh.sail * (0.5 + sim.wind); // filled by the wind
     }
     void DAY;
   }
