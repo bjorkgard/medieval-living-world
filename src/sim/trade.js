@@ -10,6 +10,7 @@ export const CART_CAP = 24; // units a cart carries
 export const SHIP_CAP = 48; // units a trade ship carries
 const SHIP_GAP = DAY * 3; // at least this long from one sailing to the next
 const SAIL_SPEED = 8; // m/s, about 3x walking
+const FURL_AT = 20; // m from the berth the sail comes in (2.5 s at SAIL_SPEED), so it is furled on mooring
 const SHIP_REST = 12; // seconds the ship lies at the other harbor
 const BOARD_MAX = DAY * 2; // a crew not aboard by then (lost its way to the quay): the voyage is off
 const MIN_LOAD = 6; // a cart does not set off for less
@@ -185,7 +186,8 @@ export const TradeLife = {
     const s = this.ship, trip = this.voyage;
     if (!s) return;
     const sailing = !!trip && (trip.phase === 'out' || trip.phase === 'back');
-    s.sail += ((sailing ? 1 : 0) - s.sail) * Math.min(1, dt * 0.6);
+    const end = sailing && trip.path.at(-1), set = sailing && Math.hypot(end[0] - s.x, end[1] - s.z) > FURL_AT;
+    s.sail += ((set ? 1 : 0) - s.sail) * Math.min(1, dt * (set ? 0.6 : 2)); // furled before it moors
     if (trip?.phase === 'board') {
       const crew = trip.crew.filter((v) => this.villagers.includes(v));
       if (crew.length && crew.every((v) => trip.aboard.has(v.id))) Object.assign(trip, { phase: 'out', path: trip.route, pi: 1 });

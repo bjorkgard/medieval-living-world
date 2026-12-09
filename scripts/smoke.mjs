@@ -14,7 +14,8 @@
 // trips and saves cart-road.png from above the road between the two villages.
 // --harbor (after --found) founds more villages until 2 have sea shore within 150 m (or 4 villages stand), forces a
 // harbor in each, sends a ship by day, saves ship-at-sea.png under sail, checks it arrives and comes home, saves
-// harbor-moored.png, forces a lighthouse and saves lighthouse-night.png with its fire lit.
+// harbor-moored.png, forces a lighthouse and saves lighthouse-night.png with its fire lit and lighthouse-far.png from
+// ~600 m. Fewer than 2 villages with sea shore: the harbor checks are skipped (not an error).
 // --seed <n> makes the page's world seed n (main.js draws it from the first Math.random()).
 // --select <i> (after --found) frames village 0, then picks village i in the HUD, waits for the camera to land, checks
 // the HUD title and the camera, saves select-<i>.png and prints frame-time p95 idle vs during the flight.
@@ -202,19 +203,31 @@ async function main() {
         for (let i = 0; i < 200000 && !ok; i++) { if (i % 560 === 0) ok = V.found(); if (!ok) w.update(0.1); }
         for (let i = 0; i < 400000 && w.parties.length; i++) w.update(0.1);
       }
+      const sea = seaVillages().map((v) => v.name);
+      if (sea.length < 2) return JSON.stringify({ seed: w.seed, villages: w.villages.length, sea, skip: \`only \${sea.length} village(s) with sea shore within 150 m: no second harbor for a ship to sail to\` });
       const built = [V.harbor(), V.harbor()].filter(Boolean);
       const hv = w.villages.filter((v) => v.complete('harbor'));
-      if (hv.length < 2) return JSON.stringify({ seed: w.seed, villages: w.villages.length, sea: seaVillages().map((v) => v.name), built });
+      if (hv.length < 2) return JSON.stringify({ seed: w.seed, villages: w.villages.length, sea, built });
       const [a, b] = hv;
-      daylight();
-      for (const [k, n] of [['food', 300], ['planks', 90], ['stone', 90], ['tools', 10]]) a.res[k] = Math.max(a.res[k], n);
-      Object.assign(b.res, { planks: 0, stone: 0, tools: 0 });
-      const trip = a.voyage || a.sendShip(true); // the planner may have sent it already
-      if (!trip) return JSON.stringify({ seed: w.seed, villages: w.villages.length, built, sent: false, crew: a.pickCrew(2)?.length ?? 0, pops: hv.map((v) => v.villagers.length),
+      // a voyage under sail by day, a third of the way along its leg; a voyage that ends first (a short route, or a
+      // crew that boarded late) is followed by the next, up to 4
+      let trip = null, sent = 0, atSea = false;
+      for (let n = 0; n < 4 && !atSea; n++) {
+        for (let i = 0; i < 100000 && a.voyage; i++) w.update(0.1);
+        daylight();
+        for (const [k, q] of [['food', 300], ['planks', 90], ['stone', 90], ['tools', 10]]) a.res[k] = Math.max(a.res[k], q);
+        Object.assign(b.res, { planks: 0, stone: 0, tools: 0 });
+        trip = a.voyage || a.sendShip(true); // the planner may have sent one by now
+        if (!trip) break;
+        sent++;
+        for (let i = 0; i < 100000 && a.voyage === trip && !atSea; i++) {
+          w.update(0.1);
+          atSea = (trip.phase === 'out' || trip.phase === 'back') && trip.pi > trip.path.length / 3 && a.ship.sail > 0.9 && w.dayFrac() > 0.35 && w.dayFrac() < 0.7;
+        }
+      }
+      if (!sent) return JSON.stringify({ seed: w.seed, villages: w.villages.length, built, sent: false, crew: a.pickCrew(2)?.length ?? 0, pops: hv.map((v) => v.villagers.length),
         route: !!w.seaRoute(a.ship.home, b.complete('harbor').berths[1]), voyage: !!a.voyage });
-      // under sail, a third of the way out
-      for (let i = 0; i < 40000 && a.voyage === trip && !((trip.phase === 'out' || trip.phase === 'back') && trip.pi > trip.path.length / 3 && a.ship.sail > 0.9 && w.dayFrac() > 0.4 && w.dayFrac() < 0.7); i++) w.update(0.1);
-      if (a.voyage !== trip) return JSON.stringify({ seed: w.seed, sent: true, error: 'no daylight leg at sea' });
+      if (!atSea) return JSON.stringify({ seed: w.seed, sent: true, voyages: sent, error: 'no voyage under sail by day' });
       V.setSpeed(0);
       const s = a.ship;
       frame(s.x, s.z, 4, 30, 9, s.heading + Math.PI / 4); // off the bow quarter, the sail's face in view
@@ -222,10 +235,13 @@ async function main() {
       return JSON.stringify({ seed: w.seed, villages: w.villages.length, built, sent: true, from: a.name, to: b.name, load: trip.load, phase: trip.phase, sail: +s.sail.toFixed(2), day: w.dayIndex(), frac: +w.dayFrac().toFixed(2), route: trip.route.length });
     })()`) || '{}');
     console.log('harbor:', JSON.stringify(r));
-    if (!r.sent) errors.push('HARBOR no two harbor villages or no ship sent');
+    if (r.skip) console.log('harbor: SKIPPED -', r.skip);
+    else if (!r.sent) errors.push('HARBOR no two harbor villages or no ship sent');
+    else if (r.error) errors.push('HARBOR ' + r.error);
+    const atSea = r.sent && !r.error; // window.__voyage is set only then
     await sleep(3000);
-    if (r.sent) await shot('ship-at-sea');
-    const t = r.sent && JSON.parse(await evalJS(`(() => { ${prep}
+    if (atSea) await shot('ship-at-sea');
+    const t = atSea && JSON.parse(await evalJS(`(() => { ${prep}
       const trip = window.__voyage, a = trip.from;
       for (let i = 0; i < 100000 && a.voyage === trip && trip.phase !== 'rest'; i++) w.update(0.1);
       const arrived = trip.phase === 'rest' || trip.phase === 'back' || (trip.phase === 'done' && !!a.log.find((e) => /ship arrives/.test(e.msg)));
@@ -237,10 +253,10 @@ async function main() {
       return JSON.stringify({ arrived, back, crewHome, logs: a.log.filter((e) => /ship/.test(e.msg)).slice(-3).map((e) => e.msg) });
     })()`) || '{}');
     console.log('voyage:', JSON.stringify(t));
-    if (r.sent && !(t.arrived && t.back)) errors.push('HARBOR ship did not arrive and come home');
+    if (atSea && !(t.arrived && t.back)) errors.push('HARBOR ship did not arrive and come home');
     await sleep(3000);
-    if (r.sent) await shot('harbor-moored');
-    const l = JSON.parse(await evalJS(`(() => { ${prep}
+    if (atSea) await shot('harbor-moored');
+    const l = r.skip ? {} : JSON.parse(await evalJS(`(() => { ${prep}
       const name = V.lighthouse();
       const v = w.villages.find((x) => x.name === name), b = v && v.complete('lighthouse');
       if (!b) return JSON.stringify({ built: false });
@@ -251,7 +267,7 @@ async function main() {
       return JSON.stringify({ built: true, village: name, fromHarbor: Math.round(Math.hypot(b.x - h.x, b.z - h.z)), frac: +w.dayFrac().toFixed(2) });
     })()`) || '{}');
     console.log('lighthouse:', JSON.stringify(l));
-    if (!l.built) errors.push('HARBOR no lighthouse');
+    if (!l.built && !r.skip) errors.push('HARBOR no lighthouse');
     await sleep(4000);
     if (l.built) await shot('lighthouse-night');
     // draw calls the ships and the lighthouse add: their meshes, and renderer.info with them shown vs hidden at this
@@ -268,6 +284,27 @@ async function main() {
       for (const r of roots) r.visible = true;
       return JSON.stringify({ roots: roots.length, per, meshes, casters, callsNoShadow: on[0] - off[0], callsWithShadow: on[1] - off[1], frameCalls: on });
     })()`));
+    // the fire from ~600 m off, from the side with the least ground in the line of sight (the orbit target 120 m out
+    // towards it, inside the orbit limit)
+    if (l.built) {
+      console.log('lighthouse far:', await evalJS(`(() => { ${prep}
+        const b = w.villages.find((x) => x.name === ${JSON.stringify(l.village)}).complete('lighthouse'), T = w.terrain, fy = b.y + 12;
+        let best = null;
+        for (let i = 0; i < 16; i++) {
+          const a = (i * Math.PI) / 8, x = b.x + Math.sin(a) * 600, z = b.z + Math.cos(a) * 600, y = Math.max(T.heightAt(x, z) + 25, 30);
+          let hits = 0;
+          for (let f = 0.05; f < 0.97; f += 0.03) hits += T.heightAt(x + (b.x - x) * f, z + (b.z - z) * f) > y + (fy - y) * f;
+          if (!best || hits < best[0]) best = [hits, x, y, z];
+        }
+        const [hits, x, y, z] = best, L = Math.hypot(b.x - x, fy - y, b.z - z);
+        camera.position.set(x, y, z);
+        controls.target.set(x + ((b.x - x) * 120) / L, y + ((fy - y) * 120) / L, z + ((b.z - z) * 120) / L);
+        controls.update();
+        return JSON.stringify({ dist: Math.round(L), blocked: hits, frac: +w.dayFrac().toFixed(2) });
+      })()`));
+      await sleep(4000);
+      await shot('lighthouse-far');
+    }
     await evalJS('window.__view.setSpeed(1)');
   }
   if (SELECT !== '') {

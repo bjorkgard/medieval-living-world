@@ -6,6 +6,7 @@ import { G } from './env.js';
 // Per-frame scratch objects, reused so update() allocates nothing.
 const _M = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 const _p = new THREE.Vector3(), _one = new THREE.Vector3(1, 1, 1), _bird = new THREE.Vector3(0.7, 0.7, 0.7);
+const BEACON_PX = 48; // least on-screen size (px) of a lighthouse fire's glow
 const _still = [0, 0], _snowWind = [0, 0], _windV = [0, 0];
 
 const PVERT = /* glsl */ `
@@ -185,7 +186,8 @@ export class Effects {
   }
 
   update(dt, simDt, time, ctx) {
-    const { night, weather, wind, camTarget, home, season, seasonFrac, snow } = ctx;
+    const { night, weather, wind, camTarget, cam, home, season, seasonFrac, snow } = ctx;
+    const lit = Math.min(1, Math.max(0, (night - 0.2) / 0.4)); // a lighthouse fire burns from dusk: flames, glow and light
     const sim = this.sim;
     const ws = 0.4 + wind.speed * 1.6, windV = _windV;
     windV[0] = Math.cos(wind.dir) * ws; windV[1] = Math.sin(wind.dir) * ws;
@@ -217,7 +219,6 @@ export class Effects {
           if (Math.random() < 0.4) this.smoke.spawn(x, y + 1, z, (Math.random() - 0.5) * 0.4, 1.2 + Math.random() * 0.6, (Math.random() - 0.5) * 0.4, 6 + Math.random() * 4, 2, 9, 0.8, c, c, c);
         }
       } else if (e.kind === 'beacon') {
-        const lit = Math.min(1, Math.max(0, (night - 0.2) / 0.4));
         e.acc += dt * 50 * lit;
         while (e.acc > 1) {
           e.acc -= 1;
@@ -245,8 +246,10 @@ export class Effects {
       const a = this.lightAnchors[i];
       this.glow.pos.set(a.p, i * 3);
       const fl = 0.9 + Math.sin(time * 11 + i) * 0.05 + Math.sin(time * 23 + i * 3) * 0.05;
-      const on = a.kind === 'fire' ? 0.5 + night * 0.5 : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 0.9 : 0.35) : a.kind === 'beacon' ? Math.min(1, Math.max(0, (night - 0.2) / 0.4)) : night;
-      this.glow.size[i] = (a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : a.kind === 'beacon' ? 30 : 3.2) * fl;
+      const on = a.kind === 'fire' ? 0.5 + night * 0.5 : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 0.9 : 0.35) : a.kind === 'beacon' ? lit : night;
+      // a beacon's glow keeps at least BEACON_PX on screen however far off, so the fire reads from across the map
+      const far = a.kind === 'beacon' ? (BEACON_PX * Math.hypot(a.p[0] - cam.x, a.p[1] - cam.y, a.p[2] - cam.z)) / this.glow.mat.uniforms.uScale.value : 0;
+      this.glow.size[i] = Math.max(far, a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : a.kind === 'beacon' ? 30 : 3.2) * fl;
       this.glow.alpha[i] = on * (a.kind === 'lantern' ? 0.55 : a.kind === 'beacon' ? 0.8 : 0.45);
       const gc = this.glow.col, k = i * 3;
       gc[k] = a.color.r; gc[k + 1] = a.color.g; gc[k + 2] = a.color.b;
@@ -271,7 +274,7 @@ export class Effects {
       L.position.set(a.p[0], a.p[1] + 0.3, a.p[2]);
       L.color.copy(a.color);
       const fl = 0.85 + Math.sin(time * 13 + i) * 0.1 + Math.sin(time * 29 + i * 2) * 0.05;
-      const on = a.kind === 'fire' ? 0.25 + night : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 1.2 : 0.4) : night;
+      const on = a.kind === 'fire' ? 0.25 + night : a.kind === 'forge' ? (a.b && a.b.active > 0 ? 1.2 : 0.4) : a.kind === 'beacon' ? lit : night;
       L.intensity = on * fl * (a.kind === 'fire' ? 30 : a.kind === 'forge' ? 18 : a.kind === 'beacon' ? 60 : 10);
     });
 

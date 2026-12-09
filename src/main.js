@@ -284,7 +284,7 @@ function frame(now) {
   fields.update();
   events.update(time);
   effects.update(dt, dt * speed, time, {
-    night: sky.night, weather: sim.weather, wind: windState, camTarget, home: sim.villages[ui.selected].center, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
+    night: sky.night, weather: sim.weather, wind: windState, camTarget, cam: camera.position, home: sim.villages[ui.selected].center, season: sim.seasonIndex(), seasonFrac: sim.seasonFrac(), snow: sim.snow,
   });
   updateMaterials(sky.night, time);
 

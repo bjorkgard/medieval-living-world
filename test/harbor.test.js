@@ -107,6 +107,34 @@ test('a harbor is never placed on a lake or river shore', () => {
   }
 });
 
+// A camp on each sea shore cell (a sample) within 40 m of the map edge, its harbor plot within 40 m: every harbor
+// placed keeps its quay end on the map and its berths on open sea (seaNav) at least 10 m inside the edge.
+test('a harbor near the map edge keeps its quay and berths on the map and open sea', () => {
+  let plots = 0;
+  for (const seed of [2024, 12345, 3, 7, 1]) {
+    const w = createSimulation(seed), T = w.terrain;
+    const edge = w.villages[0].shoreCells({ x: 0, z: 0 }, HALF * 1.5, true)
+      .filter((k) => Math.max(...T.cellCenter(k).map(Math.abs)) > HALF - 40);
+    for (let i = 0; i < edge.length; i += Math.max(1, Math.floor(edge.length / 12))) {
+      const [x, z] = T.cellCenter(edge[i]), site = { x, z, y: T.heightAt(x, z) };
+      const v = new Village(w, { index: w.villages.length, name: 'Edgeby', seed: seed + i, site, entry: pickEntry(T, site, true) });
+      w.villages.push(v);
+      const p = v.findPlot('harbor', undefined, 40);
+      if (!p) continue;
+      const b = v.addBuilding('harbor', p.x, p.z, p.rot, 0);
+      v.planPier(b, true);
+      plots++;
+      assert.ok(T.cellOf(...b.pierEnd) >= 0, `seed ${seed}: quay end ${b.pierEnd.map((u) => u | 0)} on the map`);
+      for (const [bx, bz] of b.berths) {
+        const k = T.cellOf(bx, bz);
+        assert.ok(k >= 0 && T.seaNav[k], `seed ${seed}: berth ${bx | 0},${bz | 0} on open sea`);
+        assert.ok(Math.max(Math.abs(bx), Math.abs(bz)) <= HALF - 10, `seed ${seed}: berth ${bx | 0},${bz | 0} 10 m inside the edge`);
+      }
+    }
+  }
+  assert.ok(plots >= 10, `${plots} harbor plots near the edge`);
+});
+
 test('a ship sails the surplus to the other harbor and back; goods conserved, crew home', () => {
   const { w, a, b } = twoHarbors();
   assert.ok(a.ship && b.ship, 'each harbor has its ship');
@@ -132,6 +160,7 @@ test('a ship sails the surplus to the other harbor and back; goods conserved, cr
       assert.equal(w.terrain.sea[k], 1, `the ship stays on the sea (${s.x | 0},${s.z | 0})`);
     }
     maxD = Math.max(maxD, Math.hypot(s.x - hx, s.z - hz));
+    if (trip.phase === 'rest') assert.ok(s.sail < 0.1, `sail furled in port (${s.sail.toFixed(2)})`);
     if (!arrived && trip.phase === 'rest') {
       arrived = true;
       for (const k in load) assert.equal(b.res[k], b0[k] + load[k], `receiver got ${k}`);
@@ -142,6 +171,7 @@ test('a ship sails the surplus to the other harbor and back; goods conserved, cr
   assert.ok(maxD > 300, `went ${maxD | 0} m out`);
   assert.equal(a.voyage, null, 'the voyage is over');
   assert.ok(Math.hypot(a.ship.x - hx, a.ship.z - hz) < 0.01, 'moored at home');
+  assert.ok(a.ship.sail < 0.1, `sail furled at home (${a.ship.sail.toFixed(2)})`);
   for (const v of trip.crew) {
     assert.equal(v.ship, 0, `${v.name} is home`);
     assert.ok(a.villagers.includes(v));
@@ -208,6 +238,8 @@ for (const seed of [2024, 3, 7]) {
     const DAYS = 400;
     for (let i = 0; i < (DAYS * DAY) / 0.1; i++) {
       w.update(0.1);
+      for (const v of w.villages) if (v.ship && w.terrain.cellOf(v.ship.x, v.ship.z) < 0) problems.push(`${v.name} ship off the map at ${v.ship.x | 0},${v.ship.z | 0} t=${w.t | 0}`);
+      if (problems.length > 5) break;
       if (i % 50) continue;
       for (const v of w.villages) {
         if (!tried.has(v)) { tried.add(v); if (!v.buildings.some((b) => b.type === 'harbor') && v.findPlot('harbor', undefined, 150)) finish(v, 'harbor', 150); }

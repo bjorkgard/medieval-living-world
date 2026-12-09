@@ -402,20 +402,80 @@ function makeBoat() {
   return { root, oars };
 }
 
-// A cog, the harbor's trade ship (sim/trade.js): planked hull with a castle at the stern, one mast and yard, and a
-// square sail that hangs from the yard and is scaled up to set it (furled in port). Two draw calls (one in the
+// A cog, the harbor's trade ship (sim/trade.js): a closed clinker hull (four strakes a side, each lapped outside the
+// one below) whose sheer rises to a raised, tapered bow and stern, a deck, a castle at the stern, one mast and yard,
+// and a square sail that hangs from the yard and is scaled up to set it (furled in port). Two draw calls (one in the
 // shadow pass). Bow along +z.
 const SHIP_DECK = 1.25, YARD_Y = 10.5;
+const HULL_Z = [-6.2, 7.8], HULL_B = 2.05; // stern and stem post at the sheer, half beam
+const HULL_RAKE = 0.8; // the keel's length over the sheer's: stem and sternpost lean out as they rise
+const ROW_H = [0, 0.16, 0.42, 0.7, 1], ROW_W = [0, 0.72, 0.94, 1, 1.03]; // a section's rows: height and width fractions
+// Station t (0 stern .. 1 bow): keel and sheer heights (both curve up to the ends) and half beam (0 at the posts).
+function hullStation(t) {
+  const u = 2 * t - 1;
+  return { u, lo: -0.5 + 1.1 * Math.abs(u) ** 3, hi: 2.1 + 1.5 * u * u + 0.3 * Math.max(0, u) ** 2, w: HULL_B * Math.max(0, 1 - Math.abs(u) ** 1.9) ** 0.8 };
+}
+// z at station st, f of the way up from keel to sheer
+const hullZ = (st, f) => (HULL_Z[0] + HULL_Z[1]) / 2 + (st.u * (HULL_Z[1] - HULL_Z[0]) / 2) * (HULL_RAKE + (1 - HULL_RAKE) * f);
+function hullRow(st, j, side, lap = 0) {
+  return [side * (st.w * ROW_W[j] + (j ? lap : 0)), st.lo + (st.hi - st.lo) * ROW_H[j], hullZ(st, ROW_H[j])];
+}
+// Triangles of quads a-b-c-d, wound to face along hint (an outward direction).
+function quads(out, list) {
+  for (const [a, b, c, d, hint] of list) {
+    const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const tris = n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] >= 0 ? [a, b, c, a, c, d] : [a, c, b, a, d, c];
+    for (const p of tris) out.push(...p);
+  }
+}
+function shipGeo(pos) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const uv = [];
+  for (let i = 0; i < pos.length; i += 3) uv.push(pos[i + 2] / 1.5, pos[i + 1] / 1.5);
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return g;
+}
 function makeShip() {
-  const K = new Kit(), P = MATS.planks;
-  K.box(P, 2.6, 0.5, 10, 0, 0.1, 0, { color: 0x7a5a40, ts: 1.5 });
-  for (const s of [-1, 1]) K.box(P, 0.16, 1.9, 11, s * 1.75, 0.9, 0, { rz: s * -0.2, color: 0xa07a58, ts: 1.5 });
-  K.box(P, 3.4, 0.1, 10.4, 0, SHIP_DECK, 0, { color: 0xb09070, ts: 1 });
-  K.cone(P, 1.95, 3.2, 4, 0, 0.95, 6.6, { rx: Math.PI / 2, ry: Math.PI / 4, color: 0x9a7050, ts: 1 }); // bow
-  K.box(P, 3.9, 2.2, 0.2, 0, 1.3, -5.6, { color: 0x9a7050, ts: 1.5 }); // transom
-  K.box(P, 3.6, 1.6, 3.0, 0, SHIP_DECK + 0.8, -4.1, { color: 0xb08a64, ts: 1.5 }); // stern castle
-  for (const s of [-1, 1]) K.box(P, 0.1, 0.6, 3.0, s * 1.75, SHIP_DECK + 1.9, -4.1, { color: 0x6a4a34, ts: 1 });
-  K.box(P, 3.6, 0.6, 0.1, 0, SHIP_DECK + 1.9, -5.55, { color: 0x6a4a34, ts: 1 });
+  const K = new Kit(), P = MATS.planks, S = 14;
+  const st = Array.from({ length: S + 1 }, (_, i) => hullStation(i / S));
+  // each strake outside (lapped 5 cm over the one below) and inside (5% in, meeting the outside at the sheer)
+  for (let j = 0; j < 4; j++) {
+    const outer = [], inner = [];
+    for (let i = 0; i < S; i++)
+      for (const side of [-1, 1]) {
+        const [p, q] = [st[i], st[i + 1]];
+        const a = hullRow(p, j, side, 0.05), b = hullRow(q, j, side, 0.05), c = hullRow(q, j + 1, side), d = hullRow(p, j + 1, side);
+        const hint = [side, (a[1] + c[1]) / 2 - 1.4, 0];
+        quads(outer, [[a, b, c, d, hint]]);
+        if (j) quads(outer, [[a, b, hullRow(q, j, side), hullRow(p, j, side), [side, -1, 0]]]); // the lap's lower lip
+        const inset = (r, k) => (k === 4 ? r : [r[0] * 0.95, r[1] + 0.04, r[2]]);
+        quads(inner, [[inset(a, j), inset(b, j), inset(c, j + 1), inset(d, j + 1), hint.map((h) => -h)]]);
+      }
+    K.add(P, shipGeo(outer), j % 2 ? 0xb08a62 : 0x9a7450);
+    K.add(P, shipGeo(inner), 0x8a6848);
+  }
+  // deck: across the hull at deck height
+  const deck = [];
+  const deckF = (p) => (SHIP_DECK - p.lo) / (p.hi - p.lo);
+  const halfAt = (p) => {
+    const f = deckF(p);
+    let j = 0;
+    while (j < 3 && ROW_H[j + 1] < f) j++;
+    const k = Math.min(1, Math.max(0, (f - ROW_H[j]) / (ROW_H[j + 1] - ROW_H[j])));
+    return p.w * (ROW_W[j] + (ROW_W[j + 1] - ROW_W[j]) * k) * 0.95;
+  };
+  for (let i = 0; i < S; i++) {
+    const [p, q] = [st[i], st[i + 1]], wp = halfAt(p), wq = halfAt(q), zp = hullZ(p, deckF(p)), zq = hullZ(q, deckF(q));
+    quads(deck, [[[-wp, SHIP_DECK, zp], [wp, SHIP_DECK, zp], [wq, SHIP_DECK, zq], [-wq, SHIP_DECK, zq], [0, 1, 0]]]);
+  }
+  K.add(P, shipGeo(deck), 0xb09070);
+  // stern castle overhanging the sternpost (clear of the helmsman at -3.2, sim/villagers.js), with its rails
+  const cw = halfAt(hullStation(0.14)) * 2 - 0.1;
+  K.box(P, cw, 1.6, 1.6, 0, SHIP_DECK + 0.8, -4.4, { color: 0xb08a64, ts: 1.5 });
+  for (const s of [-1, 1]) K.box(P, 0.1, 0.6, 1.6, s * (cw / 2 - 0.05), SHIP_DECK + 1.9, -4.4, { color: 0x6a4a34, ts: 1 });
+  K.box(P, cw, 0.6, 0.1, 0, SHIP_DECK + 1.9, -5.15, { color: 0x6a4a34, ts: 1 });
   K.cyl(P, 0.14, 0.2, YARD_Y + 0.8, 8, 0, (YARD_Y + 0.8) / 2 + 0.3, 0.6, { color: 0x6a5040 }); // mast
   K.cyl(P, 0.09, 0.09, 7.4, 6, 0, YARD_Y, 0.75, { rz: Math.PI / 2, color: 0x6a5040 }); // yard
   for (let i = 0; i < 3; i++) K.box(P, 0.7, 0.5, 0.7, -0.8 + i * 0.8, SHIP_DECK + 0.25, 1.8 - (i % 2) * 0.8, { color: 0x9a7a50, ts: 1 }); // cargo

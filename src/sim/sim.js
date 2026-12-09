@@ -29,6 +29,7 @@ const KEEP_POP = 2; // villagers a village keeps when settlers leave
 // finish without one, and a new camp has no other way to planks)
 const KIT = { food: 40, tools: 2, planks: 6 };
 const BRIDGE_R = 200; // a village bridges river crossings this near its centre (and nearer it than any other village)
+const SHIP_EDGE = 10; // metres a berth keeps inside the map edge: the trade ship is ~14 m long
 
 export function createSimulation(seed) {
   return new World(seed);
@@ -590,6 +591,7 @@ export class Village {
       }
       const chk = this.plotCheck(type, x, z, rot, variant);
       if (!chk) continue;
+      if (def.site === 'sea' && !this.quayFits(this.pierShape({ x, z, rot, d: def.d }, true))) continue;
       const dist = Math.hypot(x - c.x, z - c.z);
       let score = dist + chk.range * 5 + chk.trees * 0.8 + chk.wear * 0.06 + this.rng() * 6;
       if (def.site === 'high') score += dist * 0.3 - chk.h * 4;
@@ -867,6 +869,19 @@ export class Village {
   // (berths[0] the own ship's, berths[1] a visitor's).
   planPier(b, harbor = false) {
     const T = this.terrain;
+    Object.assign(b, this.pierShape(b, harbor));
+    const back = [-Math.sin(b.rot), -Math.cos(b.rot)], [sx, sz] = b.pierStart;
+    const deck = Math.max(0.55, b.y + 0.1 - 0.3);
+    b.deck = deck;
+    for (let s = 0; s <= b.pierLen; s += 0.7) {
+      const k = T.cellOf(sx + back[0] * s, sz + back[1] * s);
+      if (k >= 0 && !this.occ[k]) this.bridgeH[k] = deck;
+    }
+  }
+
+  // The pier's line out from the back of b ({x, z, rot, d}), nothing written: length, start, end, moorings, berths.
+  pierShape(b, harbor) {
+    const T = this.terrain;
     const back = [-Math.sin(b.rot), -Math.cos(b.rot)];
     const [sx, sz] = this.toWorld(b, 0, -b.d / 2);
     let len = 4;
@@ -874,20 +889,25 @@ export class Village {
       const k = T.cellOf(sx + back[0] * len, sz + back[1] * len);
       if (k >= 0 && T.cellH[k] < (harbor ? -2.5 : -1.2)) break;
     }
-    b.pierLen = len;
-    b.pierStart = [sx, sz];
     const side = [back[1], -back[0]];
     const tip = [sx + back[0] * (len - 1), sz + back[1] * (len - 1)];
-    b.moors = [1, -1].map((g) => [tip[0] + side[0] * 1.9 * g, tip[1] + side[1] * 1.9 * g]);
-    b.moor = [sx + back[0] * (len + 1.6), sz + back[1] * (len + 1.6)];
-    b.pierEnd = [sx + back[0] * (len - 0.5), sz + back[1] * (len - 0.5)];
-    if (harbor) b.berths = [1, -1].map((g) => [tip[0] + back[0] * 2 + side[0] * 4.4 * g, tip[1] + back[1] * 2 + side[1] * 4.4 * g]);
-    const deck = Math.max(0.55, b.y + 0.1 - 0.3);
-    b.deck = deck;
-    for (let s = 0; s <= len; s += 0.7) {
-      const k = T.cellOf(sx + back[0] * s, sz + back[1] * s);
-      if (k >= 0 && !this.occ[k]) this.bridgeH[k] = deck;
-    }
+    const q = {
+      pierLen: len,
+      pierStart: [sx, sz],
+      moors: [1, -1].map((g) => [tip[0] + side[0] * 1.9 * g, tip[1] + side[1] * 1.9 * g]),
+      moor: [sx + back[0] * (len + 1.6), sz + back[1] * (len + 1.6)],
+      pierEnd: [sx + back[0] * (len - 0.5), sz + back[1] * (len - 0.5)],
+    };
+    if (harbor) q.berths = [1, -1].map((g) => [tip[0] + back[0] * 2 + side[0] * 4.4 * g, tip[1] + back[1] * 2 + side[1] * 4.4 * g]);
+    return q;
+  }
+
+  // A harbor quay must end on the map and moor both ships on open sea (seaNav) a ship's half length inside the edge,
+  // or the ship would sail off the map.
+  quayFits(q) {
+    const T = this.terrain;
+    return T.cellOf(...q.pierEnd) >= 0
+      && q.berths.every(([x, z]) => Math.max(Math.abs(x), Math.abs(z)) <= HALF - SHIP_EDGE && T.seaNav[T.cellOf(x, z)]);
   }
 
   assignJobs() {
