@@ -44,10 +44,14 @@ export class UI {
       </div>
       <div id="log" class="panel"><button class="h" data-toggle="log" aria-expanded="false">Events</button><div data-k="log"></div></div>
       <div id="toasts"></div>
-      <div id="hint" class="panel">Drag to rotate · right-drag to pan · scroll to zoom</div>`;
+      <div id="hint" class="panel">Drag to rotate · right-drag to pan · scroll to zoom · click a villager to follow</div>
+      <div id="tip" class="panel" hidden><div class="h"></div><div class="lines"></div></div>
+      <div id="follow" class="panel" hidden></div>`;
     this.el = (k) => root.querySelector(`[data-k="${k}"]`);
     this.res = Object.fromEntries(RES.map(([k]) => [k, root.querySelector(`[data-r="${k}"]`)]));
     this.toastsEl = root.querySelector('#toasts');
+    this.tipEl = root.querySelector('#tip');
+    this.followEl = root.querySelector('#follow');
     this.buttons = [...root.querySelectorAll('[data-speed]')];
     for (const b of this.buttons) b.addEventListener('click', () => onSpeed(+b.dataset.speed));
     root.querySelector('[data-fs]').addEventListener('click', () => this.toggleFullscreen());
@@ -103,6 +107,29 @@ export class UI {
       return;
     }
     setTimeout(() => (btn.textContent = 'Share'), 2000);
+  }
+
+  // Hover tooltip: info = { title, lines } at the pointer (x, y), or null to hide. Sits below-right of the cursor,
+  // flipped to the other side where it would run off the viewport.
+  tip(info, x, y) {
+    const el = this.tipEl;
+    el.hidden = !info;
+    if (!info) return;
+    const key = [info.title, ...info.lines].join('\n');
+    if (key !== this.tipKey) { // re-picked every frame: rebuild only when the text changes
+      this.tipKey = key;
+      el.firstChild.textContent = info.title;
+      el.lastChild.replaceChildren(...info.lines.map((l) => Object.assign(document.createElement('div'), { textContent: l })));
+    }
+    const w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = `${Math.max(4, x + 16 + w > innerWidth ? x - 16 - w : x + 16)}px`;
+    el.style.top = `${Math.max(4, y + 20 + h > innerHeight ? y - 12 - h : y + 20)}px`;
+  }
+
+  // The follow chip: the followed villager's name, or null to hide it.
+  follow(name) {
+    this.followEl.hidden = !name;
+    if (name) this.followEl.textContent = `Following ${name} · Esc to stop`;
   }
 
   setSpeed(s) {
