@@ -18,6 +18,12 @@ const RIDE_DIST = 60, RIDE_SPEED = 2.2, LEISURE = [0.45, 0.7], LEISURE_P = 0.05;
 // Behind an ox the plough turns two rows per pass at PLOW_SPEED (by hand: one row at 0.85).
 const PLOW_SPEED = 1.1, OX_ROWS = 2;
 const SETTLER_WEAR = 5; // a founding party, with its bundles and beasts, wears its way into a path at once
+// A horse cart: the carter sits on the bench CART_SPEED times faster than walking; wheels and hooves wear a cell
+// CART_WEAR times as much as feet, so trading villages get a road between them.
+const CART_SPEED = 1.6, CART_WEAR = 3, CART_REST = 8; // rest: seconds the cart stands at the other village's depot
+const MOUNT_SPEED = { ride: RIDE_SPEED, cart: CART_SPEED };
+// Settlers on their way and carters on a trip are out of their village's events, weddings, hikes and job counts.
+export const away = (v) => !!(v.settle || v.cart);
 
 export function updateVillager(sim, v, dt) {
   v.animT += dt;
@@ -62,8 +68,8 @@ function release(sim, v, home) {
   a.out = null;
   a.tx = a.x; a.tz = a.z;
 }
-// A ridden horse is under its rider; an ox at the plough walks ahead of the farmer.
-const AHEAD = { ride: 0, plow: 2.4 };
+// A ridden horse is under its rider; an ox at the plough walks ahead of the farmer; a cart horse ahead of the bench.
+const AHEAD = { ride: 0, plow: 2.4, cart: 1.9 };
 function lead(v, a) {
   const ahead = AHEAD[a.out] || 0;
   a.x = v.x + Math.sin(v.heading) * ahead; a.z = v.z + Math.cos(v.heading) * ahead;
@@ -81,13 +87,13 @@ function returnAnimal(sim, v, yard) {
   const [gx, gz] = sim.doorOf(yard);
   return [go(gx, gz), walk(...yardSpot(sim, yard)), doit(() => release(sim, v, false))];
 }
-function freeHorse(sim, stable) {
+export function freeHorse(sim, stable) {
   return sim.livestock.find((a) => a.yard === stable.id && a.kind === 'horse' && !a.young && !a.rider);
 }
 
 function moveAlong(sim, v, dt, speedMul = 1) {
   const p = v.path;
-  let dist = v.speed * speedMul * (v.mount?.out === 'ride' ? RIDE_SPEED : 1) * dt;
+  let dist = v.speed * speedMul * (MOUNT_SPEED[v.mount?.out] || 1) * dt;
   const k = sim.terrain.cellOf(v.x, v.z);
   if (k >= 0) {
     const road = sim.roads.level(k);
@@ -107,7 +113,7 @@ function moveAlong(sim, v, dt, speedMul = 1) {
     }
   }
   const nk = sim.terrain.cellOf(v.x, v.z);
-  if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk, v.settle ? SETTLER_WEAR : 1); }
+  if (nk !== v.cell) { v.cell = nk; sim.roads.step(nk, v.settle ? SETTLER_WEAR : v.mount?.out === 'cart' ? CART_WEAR : 1); }
   if (v.mount?.out in AHEAD) lead(v, v.mount); // a tethered horse stays put
   return v.pi >= p.length;
 }
@@ -199,6 +205,7 @@ export function runAction(sim, v, a, dt) {
 // ---------------------------------------------------------------- planners
 function planTask(sim, v) {
   if (v.settle) return settleTask(sim, v);
+  if (v.cart) v.cart = 0; // a trip's task ended without cartHome (cannot happen; never leave him away for good)
   if (v.arriving) {
     v.arriving = false;
     const c = sim.center;
@@ -244,6 +251,27 @@ function settleTask(sim, v) {
   v.visible = true;
   if (p.arrived.has(v.id)) return task([work(2, 'idle')]);
   return task([go(p.site.x + (sim.rng() - 0.5) * 5, p.site.z + (sim.rng() - 0.5) * 5), doit(() => { p.arrived.add(v.id); })]);
+}
+
+// A cart trip (trade.js sendCart): hitch the horse at the stable, drive to the other village's market (or stockpile),
+// unload and load, rest the horse a little, drive home by the own depot and put the horse back; the goods go into the
+// store when the trip ends. Day and night. A failed path anywhere ends the trip early (abortTask sends the horse home).
+export function cartTask(sim, v, trip) {
+  const { to, horse, stable } = trip;
+  const depot = (x) => x.complete('market') || x.stockpile;
+  const end = (failed) => () => sim.cartHome(trip, failed);
+  book(v, horse);
+  return task([
+    ...fetchAnimal(sim, stable, horse, 'cart'),
+    go(...to.doorOf(depot(to))),
+    doit(() => sim.cartArrive(trip)),
+    work(CART_REST, 'idle'),
+    go(...sim.doorOf(depot(sim))),
+    work(2, 'idle'),
+    doit(() => { trip.phase = 'home'; }),
+    ...returnAnimal(sim, v, stable),
+    doit(end(false)),
+  ], () => { if (sim.cart === trip) end(true)(); });
 }
 
 function homeDoor(sim, h) { return h.type === 'tent' ? sim.toWorld(h, 0, h.d / 2 + 0.8) : sim.doorOf(h); }

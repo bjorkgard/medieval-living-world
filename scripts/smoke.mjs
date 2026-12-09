@@ -9,6 +9,9 @@
 // event and runs on until he stands muddy in the stocks by day, then lets the director look at him.
 // --found sends settlers out once the first village has 8 villagers and its store can spare their kit (run on in
 // the page), runs on until the new village has its camp, then does the timed run with both villages.
+// --cart (after --found) gives village 0 a market and a stable if it lacks them and stock to spare, sends a horse cart
+// to the other village by day, saves cart-en-route.png part way, checks it arrives and comes home, runs 8 more round
+// trips and saves cart-road.png from above the road between the two villages.
 // --select <i> (after --found) frames village 0, then picks village i in the HUD, waits for the camera to land, checks
 // the HUD title and the camera, saves select-<i>.png and prints frame-time p95 idle vs during the flight.
 import { spawn } from 'node:child_process';
@@ -23,6 +26,7 @@ const ADVANCE = +arg('--advance', 0);
 const FOCUS = arg('--focus', '').split(',').filter(Boolean);
 const FOUND = process.argv.includes('--found');
 const SELECT = arg('--select', '');
+const CART = process.argv.includes('--cart');
 const CHROME = arg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 const PORT = 5199, DBG = 9339;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,6 +98,71 @@ async function main() {
     })()`) || '{}');
     console.log('found:', JSON.stringify(r));
     if (!(r.villages >= 2 && r.camp?.includes('tent') && r.camp?.includes('stockpile'))) errors.push('FOUND no new village with a camp');
+  }
+  if (CART) {
+    // stock to spare and a market and stable (built through their last stage, as tests/trade.test.js finish() does)
+    const prep = `const { sim: w, village: v } = window.__view;
+      const daylight = () => { while (w.isNight() || w.dayFrac() < 0.3 || w.dayFrac() > 0.45) w.update(0.1); };
+      // village 0 rich, village 1 short again before each trip, so every forced cart has a load
+      const stock = () => { for (const [k, n] of [['food', 300], ['planks', 90], ['stone', 90]]) v.res[k] = Math.max(v.res[k], n); Object.assign(w.villages[1].res, { planks: 0, stone: 0 }); };
+      const home = (trip) => { for (let i = 0; i < 100000 && v.cart === trip; i++) w.update(0.1); return v.cart !== trip; };`;
+    const r = JSON.parse(await evalJS(`(() => { ${prep}
+      for (const t of ['market', 'stable']) for (let n = 0; n < 20 && !v.complete(t); n++) {
+        const p = v.findPlot(t);
+        if (p) v.addWork(v.addBuilding(t, p.x, p.z, p.rot, 4), 1e9); else for (let i = 0; i < 560; i++) w.update(0.1);
+      }
+      daylight(); stock();
+      const trip = window.__view.cart();
+      if (!trip) return JSON.stringify({ sent: false, market: !!v.complete('market'), stable: !!v.complete('stable') });
+      // on its way, out of the stable yard (sets off in the morning, so this is by day)
+      for (let i = 0; i < 20000 && trip.phase === 'out' && !(trip.horse.out === 'cart' && Math.hypot(trip.carter.x - trip.stable.x, trip.carter.z - trip.stable.z) > 35); i++) w.update(0.1);
+      const c = trip.carter, h = trip.horse;
+      window.__view.setSpeed(0);
+      const { camera, controls } = window.__view, y = w.groundY(c.x, c.z), ox = (c.x + h.x) / 2, oz = (c.z + h.z) / 2;
+      // 11 m out, from the side whose line of sight crosses the fewest buildings and standing trees (as --focus rider)
+      let best = null;
+      for (let i = 0; i < 16; i++) {
+        const a = c.heading + Math.PI / 2 + (i * Math.PI) / 8, cx = ox + Math.sin(a) * 11, cz = oz + Math.cos(a) * 11;
+        let hits = 0;
+        for (let f = 0.1; f <= 1; f += 0.1) {
+          const px = ox + (cx - ox) * f, pz = oz + (cz - oz) * f, k = w.terrain.cellOf(px, pz);
+          hits += (k < 0 || w.occ[k] ? 3 : 0) + w.treesNear(px, pz, 4).filter((tr) => tr.state === 'standing').length;
+        }
+        if (!best || hits < best[0]) best = [hits, cx, cz];
+      }
+      controls.target.set(ox, y + 1, oz);
+      camera.position.set(best[1], Math.max(y, w.groundY(best[1], best[2])) + 4.5, best[2]);
+      controls.update();
+      window.__cartTrip = trip;
+      return JSON.stringify({ sent: true, to: trip.to.name, load: trip.load, out: h.out, cargo: h.cargo, day: w.dayIndex(), frac: +w.dayFrac().toFixed(2), fromStable: Math.round(Math.hypot(c.x - trip.stable.x, c.z - trip.stable.z)) });
+    })()`) || '{}');
+    console.log('cart:', JSON.stringify(r));
+    if (!r.sent) errors.push('CART none sent');
+    await sleep(2500);
+    if (r.sent) await shot('cart-en-route');
+    const t = JSON.parse(await evalJS(`(() => { ${prep}
+      const trip = window.__cartTrip;
+      for (let i = 0; i < 100000 && trip.phase === 'out' && v.cart === trip; i++) w.update(0.1);
+      const arrived = trip.phase !== 'out';
+      const back = home(trip);
+      let more = 0;
+      for (let n = 0; n < 8; n++) { stock(); const t2 = v.cart || window.__view.cart(); if (t2 && home(t2)) more++; }
+      const to = trip.to, s = v.complete('stable'), d = to.complete('market') || to.stockpile;
+      const cells = w.pf.find(...w.doorOf(s), ...w.doorOf(d)) || [];
+      const road = cells.filter((k) => w.roads.wear[k] >= 45).length;
+      daylight();
+      const { camera, controls } = window.__view, mx = (v.center.x + to.center.x) / 2, mz = (v.center.z + to.center.z) / 2;
+      const span = Math.hypot(v.center.x - to.center.x, v.center.z - to.center.z);
+      controls.target.set(mx, w.groundY(mx, mz), mz);
+      camera.position.set(mx + span * 0.15, w.groundY(mx, mz) + span * 0.55, mz + span * 0.45);
+      controls.update();
+      return JSON.stringify({ arrived, back, more, logs: v.log.filter((e) => /cart/.test(e.msg)).slice(-3).map((e) => e.msg), routeCells: cells.length, roadPct: cells.length ? Math.round((road / cells.length) * 100) : 0 });
+    })()`) || '{}');
+    console.log('cart trips:', JSON.stringify(t));
+    if (!t.arrived || !t.back) errors.push('CART did not arrive and come home');
+    await sleep(3000);
+    await shot('cart-road');
+    await evalJS('window.__view.setSpeed(1)');
   }
   if (SELECT !== '') {
     const r = JSON.parse(await evalJS(`(async () => {

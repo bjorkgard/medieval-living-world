@@ -5,7 +5,7 @@
 // Methods mixed into Village (sim.js), like family.js. Events roll their own dice (erng), never the main stream.
 import { mulberry32, pick } from '../core/rng.js';
 import { DAY, SEASON, HERDS, TRADE_CAP, stageOf } from './defs.js';
-import { abortTask, runAction, go, walk, work, doit, task, WEDDING, FUNERAL } from './villagers.js';
+import { abortTask, runAction, go, walk, work, doit, task, away, WEDDING, FUNERAL } from './villagers.js';
 
 // ---------- rarity: all in one place ----------
 export const EVENT_GAP = SEASON * 2; // mean time from one event's end to the next
@@ -17,7 +17,7 @@ const EDGE_R = 40; // visitors appear on the road this far from the centre (the 
 
 const centre = (sim) => sim.complete('market') || sim.campfire;
 const stage = (v) => stageOf(v.age);
-const free = (sim, v) => v.visible && !v.hike && !v.settle && stage(v) !== 'baby';
+const free = (sim, v) => v.visible && !v.hike && !away(v) && stage(v) !== 'baby';
 const fits = (sim, K) => !K.ok || K.ok(sim);
 const inHours = (sim, K) => { const f = sim.dayFrac(); return f > K.hours[0] && f < K.hours[1]; };
 const near = (list, x, z) => list.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
@@ -125,7 +125,7 @@ function chaseTask(sim, v, e) {
   return null;
 }
 // A villager who may chase or fight off something: adult or teen, not away, not a baby (sleepers too: they wake).
-const able = (v) => !v.hike && !v.settle && (stage(v) === 'adult' || stage(v) === 'teen');
+const able = (v) => !v.hike && !away(v) && (stage(v) === 'adult' || stage(v) === 'teen');
 
 // Each kind: hours (part of the day it may start in), ok (may it happen here: buildings, season; none = always), start (false = not here), tick (true = over), task (what a pulled-in villager
 // does now; null = back to normal life), visit (a visitor's task for the phase), limit (hard end), view (camera).

@@ -2,7 +2,7 @@
 // Methods mixed into Village (sim.js), so they read like the rest of the simulation.
 import { pick } from '../core/rng.js';
 import { DEFS, DAY, SEASON, AGE, FAMILY_CAP, MAX_POP, stageOf } from './defs.js';
-import { abortTask } from './villagers.js';
+import { abortTask, away } from './villagers.js';
 
 const MARRY_POP = 10; // no weddings in a smaller village
 const MARRY_CHANCE = 0.05; // per day, while no couple still waits for its house
@@ -37,7 +37,7 @@ export const FamilyLife = {
     if (P < MARRY_POP || this.frng() >= chance) return;
     // fewer, larger families: the next wedding waits until the last couple has a home of its own
     if (this.villagers.some((v) => v.spouse && this.byId(v.familyHome)?.stage !== 5)) return;
-    const free = this.villagers.filter((v) => !v.spouse && !v.widowed && !v.hike && !v.settle && stageOf(v.age) === 'adult' && v.age < MARRY_AGE);
+    const free = this.villagers.filter((v) => !v.spouse && !v.widowed && !v.hike && !away(v) && stageOf(v.age) === 'adult' && v.age < MARRY_AGE);
     const men = free.filter((v) => !v.female);
     if (!men.length) return;
     const a = pick(this.frng, men);
@@ -206,7 +206,7 @@ export const FamilyLife = {
 
   planHike() {
     if (this.hike || this.coldForHike()) return;
-    const teens = this.villagers.filter((v) => stageOf(v.age) === 'teen' && !v.settle);
+    const teens = this.villagers.filter((v) => stageOf(v.age) === 'teen' && !away(v));
     if (!teens.length || this.frng() >= HIKE_CHANCE) return;
     const spot = this.hikeSpot();
     if (!spot) return;

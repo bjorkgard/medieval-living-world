@@ -8,10 +8,11 @@ import {
   DEFS, STAGES, DAY, DAYS_PER_SEASON, SEASON, YEAR, START_YEAR, SEASONS, HOME_TYPES, MILESTONES, NAMES_M, NAMES_F, PRODUCER,
   AGE, MAX_POP, HERDS, YIELD, OXEN, VILLAGE_NAMES, stageOf,
 } from './defs.js';
-import { updateVillager, abortTask } from './villagers.js';
+import { updateVillager, abortTask, away } from './villagers.js';
 import { initAnimals, initDeer, updateDeer, updateAnimals, spawnStock } from './animals.js';
 import { FamilyLife } from './family.js';
 import { EventLife } from './events.js';
+import { TradeLife } from './trade.js';
 
 export { SEASON, DAY, YEAR, SEASONS, STAGES };
 const NN = N * N;
@@ -307,6 +308,8 @@ export class Village {
     this.lastYear = this.year();
     this.popMilestone = 0;
     this.foundedT = -Infinity; // when settlers last left to found a village
+    this.cart = null; // the village's horse cart while it is out (trade.js)
+    this.cartT = -Infinity; // when the last cart set off
     this.usedNames = new Set();
     this.setupCamp(settlers);
     initAnimals(this);
@@ -781,6 +784,7 @@ export class Village {
       }
     }
     if (this.dayIndex() % 1 === 0) this.planBridge();
+    if (this.world.villages.length > 1) this.planCart();
   }
 
   startProject(type) {
@@ -829,7 +833,7 @@ export class Village {
     // children, teens and elders take no job (their stage name stands in for one); quotas scale with the
     // workforce P, food with every mouth M
     const M = this.villagers.length;
-    const workers = this.villagers.filter((v) => v.age >= AGE.ADULT && v.age < AGE.ELDER && !v.settle);
+    const workers = this.villagers.filter((v) => v.age >= AGE.ADULT && v.age < AGE.ELDER && !away(v));
     for (const v of this.villagers) if (v.age < AGE.ADULT || v.age >= AGE.ELDER) v.job = stageOf(v.age);
     const P = workers.length;
     const projects = this.buildings.filter((b) => b.stage < 5).length;
@@ -1059,7 +1063,7 @@ export class Village {
   }
 
   pickSettlers() {
-    const free = (v) => !v.settle && !v.hike && !v.ev && !v.inBoat && !v.pregnant;
+    const free = (v) => !away(v) && !v.hike && !v.ev && !v.inBoat && !v.pregnant;
     const adult = (v) => stageOf(v.age) === 'adult' && free(v);
     for (const m of this.villagers) {
       const w = !m.female && m.spouse && adult(m) && this.villager(m.spouse);
@@ -1109,7 +1113,7 @@ export class Village {
   }
 }
 
-Object.assign(Village.prototype, FamilyLife, EventLife);
+Object.assign(Village.prototype, FamilyLife, EventLife, TradeLife);
 
 // World state a village reads and writes as its own. The cell grids, roads and ids are one for all villages.
 const SHARED = ['t', 'terrain', 'trees', 'buckets', 'quarries', 'roads', 'occ', 'reserved', 'room', 'bridgeH', 'extraCost',
