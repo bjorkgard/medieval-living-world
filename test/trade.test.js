@@ -134,6 +134,55 @@ test('a cart whose way is blocked turns back and returns its goods', () => {
   assert.ok(a.log.some((e) => /turns back/.test(e.msg)));
 });
 
+// A third village c, reachable from a, with b (from twoVillages) made unreachable: b is the poorer, so the better target.
+function threeVillages() {
+  const { w, a, b } = twoVillages();
+  const rng = mulberry32(99), far = (s, o) => Math.hypot(s.x - o.center.x, s.z - o.center.z) >= 350;
+  let site = null;
+  for (let i = 0; i < 6 && !site; i++) {
+    const s = pickSite(w.terrain, rng, HALF - 40, (x, z) => far({ x, z }, a) && far({ x, z }, b));
+    if (s && w.findPath(a.center.x, a.center.z, s.x, s.z)) site = s;
+  }
+  assert.ok(site, 'a reachable third site');
+  site.y = w.terrain.heightAt(site.x, site.z);
+  const c = new Village(w, { index: 2, name: w.names[2], seed: SEED + 2, site, entry: pickEntry(w.terrain, site, true) });
+  w.villages.push(c);
+  Object.assign(c.res, { food: 60, planks: 20, stone: 20, tools: 2, grain: 0 });
+  const find = w.findPath.bind(w);
+  w.findPath = (x0, z0, x1, z1) => (Math.hypot(x1 - b.center.x, z1 - b.center.z) < 150 ? null : find(x0, z0, x1, z1));
+  return { w, a, b, c };
+}
+
+test('a cart turned back on the way out leaves that village alone for six days', () => {
+  const { w, a, b, c } = threeVillages();
+  const trip = a.sendCart(true);
+  assert.ok(trip.to === b, 'b is the better target first');
+  let mark = null; // when the cart turned back
+  drive(w, a, trip, () => { if (mark === null && a.noWay?.has(b)) mark = w.t; });
+  assert.ok(mark !== null, 'the cart turned back');
+  assert.ok(a.log.some((e) => /turns back/.test(e.msg)));
+  Object.assign(a.res, { food: 400, planks: 200, stone: 200 });
+  Object.assign(c.res, { food: 4, planks: 0, stone: 0, tools: 0 }); // c is short too
+  w.t = mark + DAY * 5.9;
+  const t1 = a.sendCart(true);
+  assert.ok(t1, 'a cart goes out while b is skipped');
+  assert.ok(t1.to === c, 'the cart goes to c, not b');
+  drive(w, a, t1);
+  assert.ok(a.cart === null && !a.log.some((e) => /finds no way home/.test(e.msg)), 'the cart to c got home');
+  w.t = mark + DAY * 6 + 1;
+  Object.assign(a.res, { food: 400, planks: 200, stone: 200 });
+  assert.ok(a.sendCart(true)?.to === b, 'b is tried again after six days');
+});
+
+test('a cart that fails on the way home does not mark its village unreachable', () => {
+  const { w, a, b } = twoVillages();
+  const trip = a.sendCart(true);
+  drive(w, a, trip, () => { if (trip.phase === 'back') w.findPath = () => null; });
+  assert.ok(a.log.some((e) => /finds no way home/.test(e.msg)));
+  Object.assign(a.res, { food: 400, planks: 200, stone: 200 });
+  assert.ok(a.sendCart(true)?.to === b, 'b is still a target');
+});
+
 test('carters are away: no events, weddings or job counts', () => {
   const { a } = twoVillages();
   const trip = a.sendCart(true);

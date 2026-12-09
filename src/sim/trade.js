@@ -85,7 +85,7 @@ export const TradeLife = {
     if (!horse) return null;
     let to = null, load = null;
     for (const o of this.world.villages) {
-      if (o === this) continue;
+      if (o === this || this.noWay?.get(o) > this.t) continue;
       const c = cargo(this, o, CART_CAP);
       if (units(c) > (load ? units(load) : 0)) { to = o; load = c; }
     }
@@ -140,7 +140,10 @@ export const TradeLife = {
     trip.carter.cart = 0;
     this.cart = null;
     if (!failed || trip.phase === 'home') this.addLog(`${this.name}'s cart is home again.`);
-    else if (trip.phase === 'out') this.addLog(`${this.name}'s cart turns back: there is no way through to ${trip.to.name}.`);
+    else if (trip.phase === 'out') {
+      (this.noWay ||= new Map()).set(trip.to, this.t + DAY * 6); // don't pick a village the cart could not reach again at once
+      this.addLog(`${this.name}'s cart turns back: there is no way through to ${trip.to.name}.`);
+    }
     else this.addLog(`${this.name}'s cart finds no way home from ${trip.to.name}; its goods are carried in by hand.`);
   },
 
