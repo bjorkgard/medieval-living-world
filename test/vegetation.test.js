@@ -106,12 +106,21 @@ test('only full-detail trees inside the shadow box cast shadows', () => {
 
 test('a leafless low-poly birch or oak keeps branches, not a bare post', () => {
   for (const type of [TREE_BIRCH, TREE_OAK]) {
-    const g = veg.forest[type].farTrunk.geometry;
+    const g = veg.forest[type].farTrunk.geometry, p = g.attributes.position, pivot = g.attributes.aPivot;
     g.computeBoundingBox();
-    const tris = g.attributes.position.count / 3;
-    assert.ok(tris >= 10 && tris <= 12, `${tris} triangles`);
+    const tris = g.index.count / 3;
+    assert.ok(tris <= 12, `${tris} triangles`);
     assert.ok(g.boundingBox.max.x - g.boundingBox.min.x > 2, 'branches reach out from the trunk');
+    // the branch cards fold up on their pivot while the tree is in leaf, the trunk never does
+    const folds = Array.from({ length: p.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(p, i).distanceTo(new THREE.Vector3().fromBufferAttribute(pivot, i)) > 0.01);
+    assert.ok(folds.includes(true) && folds.includes(false));
   }
+});
+
+test('every tree crown, near, far or beyond the map, is a cut-out picture', () => {
+  const crowns = [...veg.forest.flatMap((f) => [f.crown, f.farCrown]), { geometry: veg.horizon[0], material: veg.horizon[1] }];
+  for (const { geometry, material } of crowns) assert.ok(geometry.attributes.uv && material.map && material.alphaTest > 0 && material.alphaToCoverage);
+  for (const f of veg.forest) for (const m of [f.trunk, f.crown]) assert.ok(m.customDepthMaterial, 'shadows move with the tree');
 });
 
 test('LOD keeps a tree on its side between NEAR_IN and NEAR_OUT, and moves with the camera', () => {

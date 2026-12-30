@@ -24,7 +24,7 @@ function props(K, w, d, rng) {
   // stacked planks and a stone heap beside the site
   const px = -w / 2 - 1.6, pz = d / 2 + 0.4;
   for (let i = 0; i < 5; i++) K.box(MATS.planks, 2.2, 0.08, 0.26, px, 0.06 + i * 0.09, pz + (i % 2) * 0.05, { color: 0xffffff, ts: 1 });
-  for (let i = 0; i < 7; i++) K.ball(MATS.stone, 0.22 + rng() * 0.12, px + (rng() - 0.5) * 1.2, 0.15, pz - 1.4 + (rng() - 0.5) * 0.8, { detail: 0 });
+  for (let i = 0; i < 7; i++) K.ball(MATS.rock, 0.22 + rng() * 0.12, px + (rng() - 0.5) * 1.2, 0.15, pz - 1.4 + (rng() - 0.5) * 0.8, { detail: 0 });
   // simple scaffolding poles
   for (const [x, z] of [[-w / 2 - 0.7, d / 2 + 0.7], [w / 2 + 0.7, d / 2 + 0.7], [w / 2 + 0.7, -d / 2 - 0.7], [-w / 2 - 0.7, -d / 2 - 0.7]]) {
     K.cyl(MATS.timber, 0.06, 0.07, 4.4, 5, x, 2.2, z, { color: 0xc8b090 });
@@ -137,7 +137,7 @@ function gableRoof(K, mat, w, d, yEave, o = {}) {
   const thick = mat === MATS.thatch ? 0.38 : 0.16;
   K.roof(mat, w + over * 2, span, rise, thick, 0, base, 0, { color: o.color ?? 0xffffff, ts: mat === MATS.thatch ? 2.2 : 1.6 });
   if (mat === MATS.thatch) {
-    K.cyl(MATS.thatch, 0.34, 0.34, w + over * 2 + 0.1, 8, 0, base + rise + 0.26, 0, { rz: Math.PI / 2, color: 0xb09060, ts: 1.5 });
+    K.cyl(MATS.thatch, 0.34, 0.34, w + over * 2 + 0.1, 8, 0, base + rise + 0.26, 0, { rz: Math.PI / 2, color: 0xc4bcb0, ts: 1.5 });
   } else {
     K.box(MATS.timber, w + over * 2 + 0.1, 0.16, 0.3, 0, base + rise + 0.14, 0, { color: 0x6a5040, ts: 1 });
   }
@@ -157,8 +157,8 @@ function gables(F, W, w, d, y, rise, tint = 0xffffff, mat = MATS.plaster) {
 
 function chimney(K, x, z, yBase, top) {
   const h = top - yBase;
-  K.box(MATS.stone, 0.75, h, 0.75, x, yBase + h / 2, z, { color: 0xc8beb0, ts: 1.5 });
-  K.box(MATS.stone, 0.95, 0.18, 0.95, x, top, z, { color: 0xb0a898, ts: 1.5 });
+  K.box(MATS.brick, 0.75, h, 0.75, x, yBase + h / 2, z, { color: 0xc8beb0, ts: 1.5 });
+  K.box(MATS.brick, 0.95, 0.18, 0.95, x, top, z, { color: 0xb0a898, ts: 1.5 });
   return [x, top + 0.3, z];
 }
 
@@ -502,9 +502,9 @@ function farm(b, rng) {
   // big barn doors (ajar) with white trim
   K[3].box(MATS.planks, 1.6, 2.8, 0.1, -0.85, 0.35 + 1.4, d / 2 + 0.2, { color: 0x7a2e22, ts: 1.5, ry: -0.35 });
   K[3].box(MATS.planks, 1.6, 2.8, 0.1, 0.85, 0.35 + 1.4, d / 2 + 0.06, { color: 0x7a2e22, ts: 1.5 });
-  K[2].box(MATS.plain, 3.6, 0.15, 0.16, 0, 0.35 + 2.9, d / 2 + 0.08, { color: 0xf0ece0 });
-  for (const s of [-1, 1]) K[2].box(MATS.plain, 0.15, 2.9, 0.16, s * 1.75, 0.35 + 1.45, d / 2 + 0.08, { color: 0xf0ece0 });
-  for (const s of [-1, 1]) for (const z of [-d / 4, d / 4]) K[2].box(MATS.plain, 0.15, H, 0.15, s * (w / 2 + 0.05), 0.35 + H / 2, z, { color: 0xf0ece0 });
+  K[2].box(MATS.plain, 3.6, 0.15, 0.16, 0, 0.35 + 2.9, d / 2 + 0.08, { color: 0xb8ae9c });
+  for (const s of [-1, 1]) K[2].box(MATS.plain, 0.15, 2.9, 0.16, s * 1.75, 0.35 + 1.45, d / 2 + 0.08, { color: 0xb8ae9c });
+  for (const s of [-1, 1]) for (const z of [-d / 4, d / 4]) K[2].box(MATS.plain, 0.15, H, 0.15, s * (w / 2 + 0.05), 0.35 + H / 2, z, { color: 0xb8ae9c });
   K[3].box(MATS.windowDim, 0.7, 0.6, 0.1, w / 2 - 1.5, 2.6, d / 2 + 0.05);
   const rise = gableRoof(K[4], MATS.thatch, w, d, 0.35 + H, { pitch: 0.9 });
   gables(K[2], K[3], w, d, 0.35 + H, rise, red, MATS.planks);
@@ -555,9 +555,9 @@ function smithy(b, rng) {
   K[3].box(MATS.stone, 0.4, 1.2, d, w / 2 - 0.2, 0.9, 0, { color: 0xd0c8b8, ts: 2 });
   // forge
   const fx = -w / 2 + 1.4, fz = -d / 2 + 1.2;
-  K[3].box(MATS.stone, 1.8, 0.95, 1.5, fx, 0.3 + 0.48, fz, { color: 0xb0a898, ts: 1 });
+  K[3].box(MATS.brick, 1.8, 0.95, 1.5, fx, 0.3 + 0.48, fz, { color: 0xb0a898, ts: 1 });
   K[3].box(MATS.glow, 1.0, 0.1, 0.8, fx, 0.3 + 1.0, fz + 0.1);
-  K[3].box(MATS.stone, 1.4, 1.4, 1.0, fx, 0.3 + 1.7, fz - 0.25, { color: 0xb0a898, ts: 1 });
+  K[3].box(MATS.brick, 1.4, 1.4, 1.0, fx, 0.3 + 1.7, fz - 0.25, { color: 0xb0a898, ts: 1 });
   // anvil on a stump
   const ax = w * 0.18, az = 0.2;
   K[3].cyl(MATS.timber, 0.3, 0.32, 0.55, 8, ax, 0.3 + 0.27, az, { color: 0x9a7a5a });
@@ -685,7 +685,7 @@ function market(b, rng) {
   K[1].box(MATS.stone, 1.2, 0.35, 1.2, 0, 0.55, 0, { color: 0xc8c0b0, ts: 1 });
   K[2].box(MATS.stone, 0.4, 3.2, 0.4, 0, 2.2, 0, { color: 0xd0c8b8, ts: 1 });
   K[2].box(MATS.stone, 1.2, 0.3, 0.3, 0, 3.2, 0, { color: 0xd0c8b8, ts: 1 });
-  const colors = [0xc03028, 0x2848a0, 0x2a7a3a, 0xd0a020, 0x8a2a7a, 0xc06020];
+  const colors = [0x8a4a40, 0x4a5a78, 0x55694c, 0xa88f55, 0x6e4a62, 0x946a48];
   const goods = [0xd03020, 0x60a030, 0xe0c040, 0x8a5a30, 0xd08040, 0xa0a8b0];
   const n = 6;
   for (let i = 0; i < n; i++) {
@@ -882,7 +882,7 @@ function butcher(b, rng) {
   door(K[2], K[3], doorX, y0, d / 2 + 0.07);
   const rise = gableRoof(K[4], MATS.shingle, w, d, y0 + H, { color: 0xd8c8b8 });
   gables(K[2], K[3], w, d, y0 + H, rise, 0xf6ece4);
-  const [cx, cz] = shopFront(K, w, d, y0, 0xb03a32);
+  const [cx, cz] = shopFront(K, w, d, y0, 0x8a4a42);
   // meat on the counter and hams hanging from a rail under the awning
   for (let i = 0; i < 4; i++) K[5].ball(MATS.plain, 0.13, cx - 0.8 + i * 0.5, 1.15, cz, { sx: 1.5, color: i % 2 ? 0xc04a40 : 0xe8c8b8, detail: 0 });
   K[5].box(MATS.timber, 2.6, 0.06, 0.06, cx, 2.25, d / 2 + 1.35, { color: 0x6a5040, ts: 1 });
@@ -911,13 +911,13 @@ function bakery(b, rng) {
   door(K[2], K[3], doorX, y0, d / 2 + 0.07);
   const rise = gableRoof(K[4], MATS.thatch, w, d, y0 + H);
   gables(K[2], K[3], w, d, y0 + H, rise, tint);
-  const [cx, cz] = shopFront(K, w, d, y0, 0xd8b048);
+  const [cx, cz] = shopFront(K, w, d, y0, 0xb09a68);
   for (let i = 0; i < 5; i++) K[5].ball(MATS.plain, 0.12, cx - 0.9 + i * 0.45, 1.16, cz + (i % 2) * 0.12, { sz: 1.6, color: 0xc88a40, detail: 1 });
   K[5].cyl(MATS.plain, 0.2, 0.2, 0.08, 10, cx + 0.95, 1.12, cz - 0.1, { color: 0xd8a050 });
   // domed bread oven against the west gable, its chimney smokes while baking (b.active)
   const ox = -w / 2 - 0.95, oz = -0.4;
-  K[1].box(MATS.stone, 1.6, 0.8, 1.8, ox, 0.4, oz, { color: 0xc8beb0, ts: 1 });
-  K[3].ball(MATS.stone, 0.8, ox, 0.8, oz, { sy: 0.75, color: 0xd0c0a8 });
+  K[1].box(MATS.brick, 1.6, 0.8, 1.8, ox, 0.4, oz, { color: 0xc8beb0, ts: 1 });
+  K[3].ball(MATS.brick, 0.8, ox, 0.8, oz, { sy: 0.75, color: 0xd0c0a8 });
   K[3].box(MATS.glow, 0.45, 0.3, 0.06, ox, 1.0, oz + 0.78);
   const sm = chimney(K[4], ox, oz - 0.5, 0.9, y0 + H + rise * 0.5 + 0.8);
   const sm2 = chimney(K[4], w / 2 - 1.2, 0.3, y0 + H - 0.6, y0 + H + rise * 0.7 + 0.8);
@@ -1092,7 +1092,7 @@ function byre(b, rng) {
   // front open to the pasture, half boarded
   K[3].box(MATS.planks, sw * 0.35, H, 0.1, sx - sw * 0.325, 0.25 + H / 2, sz + sd / 2, { color: 0x8a6448, ts: 1.5 });
   K[4].roof(MATS.thatch, sw + 0.8, sd + 1.0, 1.3, 0.35, sx, 0.25 + H - 0.3, sz, { ts: 2.2 });
-  K[4].cyl(MATS.thatch, 0.3, 0.3, sw + 0.9, 8, sx, 0.25 + H + 1.2, sz, { rz: Math.PI / 2, color: 0xb09060, ts: 1.5 });
+  K[4].cyl(MATS.thatch, 0.3, 0.3, sw + 0.9, 8, sx, 0.25 + H + 1.2, sz, { rz: Math.PI / 2, color: 0xc4bcb0, ts: 1.5 });
   trough(K[5], -w / 2 + 2, d / 2 - 1.5, 2.2, Math.PI / 2);
   for (let i = 0; i < 2; i++) K[5].cyl(MATS.thatch, 0.55, 0.55, 0.9, 10, -w / 2 + 1.4 + i * 1.3, 0.55, -d / 2 + 1.2, { rx: Math.PI / 2, color: 0xd8c070, ts: 1 }); // hay bales
   void rng;

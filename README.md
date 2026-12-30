@@ -3,7 +3,9 @@
 A fullscreen browser scene (Vite + Three.js, plain ES modules) where a medieval village grows on its
 own over simulated years. Every page load generates a new world (random seed): coast, lakes, a river,
 hills, meadows and forests. Two settlers make camp by the water; more arrive along the road when there
-is food and housing. All geometry and textures are procedural – no downloaded assets.
+is food and housing. All geometry is procedural. Ground, stone, wood, thatch, plaster and bark use
+11 photo-scanned surfaces from [Poly Haven](https://polyhaven.com) (CC0) in `public/scans/` (about
+29 MB); until a scan has loaded, or if it cannot, a plain procedural texture or colour stands in.
 
 **Live:** https://bjorkgard.github.io/medieval-living-world/ – deployed by GitHub Actions on every push to `main`.
 
@@ -70,7 +72,11 @@ src/world/terrain.js   heightmap, lakes, river, cell data (pure)
 src/world/worldgen.js  trees, quarries, settlement site, entry road (pure)
 src/sim/               simulation (pure JS, runs headless): sim, villagers, animals, roads, pathfind, defs
 src/render/            three.js views: terrain, water, sky, vegetation, buildings + models, villagers,
-                       fields, effects (particles, lights, birds), kit (geometry merge), textures, env
+                       fields, effects (particles, lights, birds), kit (geometry merge), textures, env,
+                       trees, grass, undergrowth, bodies (people and animals), scans (photo surfaces),
+                       look (camera pass: contact shade, haze, light shafts, bloom, film colours; lowers the
+                       quality in steps on slow machines)
+public/scans/          photo-scanned surfaces (colour, normal, roughness), CC0
 src/ui/                HUD overlay
 test/sim.test.js       headless growth test (6 seeds, 15 min at 5x of sim time)
 scripts/smoke.mjs      browser smoke test via Chrome DevTools Protocol

@@ -9,6 +9,7 @@ import { HALF } from './world/terrain.js';
 import { makeTextures } from './render/textures.js';
 import { initMaterials, updateMaterials } from './render/kit.js';
 import { SkyView } from './render/sky.js';
+import { Look, ladder, judge, UNJUDGED } from './render/look.js';
 import { TerrainView } from './render/terrain.js';
 import { WaterView } from './render/water.js';
 import { VegetationView } from './render/vegetation.js';
@@ -24,30 +25,32 @@ import { villagerTip, buildingTip, inRect } from './ui/tooltip.js';
 const seed = (Math.random() * 2 ** 31) >>> 0;
 const sim = createSimulation(seed);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false; // redrawn every 2nd frame in frame(): the shadow pass is about half the triangles
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMapping = THREE.AgXToneMapping; // applied by Look's last pass
 renderer.toneMappingExposure = 1.0;
 document.getElementById('app').appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
+const air = new THREE.Scene(); // see-through things without depth (water, smoke, rain, glows), drawn over the hazed scene
 const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.5, 6000);
 
 const tex = makeTextures();
 initMaterials(tex);
-const sky = new SkyView(scene, renderer);
+const sky = new SkyView(scene, renderer, air);
 const terrain = new TerrainView(scene, sim);
-const water = new WaterView(scene, terrain.heightTex);
+const water = new WaterView(air, terrain.heightTex);
 const vegetation = new VegetationView(scene, sim);
-const effects = new Effects(scene, tex, sim, renderer);
+const effects = new Effects(scene, tex, sim, renderer, air);
 const buildings = new BuildingsView(scene, sim, effects, vegetation);
 const villagers = new VillagersView(scene, sim);
 const fields = new FieldsView(scene, sim);
 const events = new EventsView(scene, sim, effects);
+const look = new Look(renderer, scene, camera, air, sky.light);
 
 // camera: on the land side of the camp, looking over it toward the water
 const site = sim.site;
@@ -99,6 +102,7 @@ function resize() {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   effects.resize(h * renderer.getPixelRatio());
+  look.resize();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -132,12 +136,13 @@ const finish = (v, type, reach) => {
   return v.name;
 };
 if (import.meta.env.DEV) window.__view = {
-  camera, controls, sim, village: sim.villages[0], renderer, scene, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose,
+  camera, controls, sim, village: sim.villages[0], renderer, scene, look, setSpeed: (s) => setSpeed(s), found: () => !!sim.found(), pose,
   select: (i) => ui.select(i), flying: () => !!flight, cart: () => sim.villages.reduce((c, v) => c || v.cart || v.sendCart(true), null),
   harbor: () => sim.villages.reduce((n, v) => n || (!v.buildings.some((b) => b.type === 'harbor') && finish(v, 'harbor', 150)), null),
   ship: () => sim.villages.reduce((t, v) => t || v.voyage || v.sendShip(true), null),
   lighthouse: () => sim.villages.reduce((n, v) => n || (v.complete('harbor') && !v.buildings.some((b) => b.type === 'lighthouse') && finish(v, 'lighthouse')), null),
 };
+if (import.meta.env.DEV) window.__draw = () => look.render(); // one whole frame, for timing
 
 // Dev camera poses for render cost checks (renderer.info): start = the opening view, overview = the map centre from
 // the farthest zoom, forest = low across the densest wood, looking away from the first site, zoom<d> = the first
@@ -305,6 +310,22 @@ let uiT = 0;
 const windState = { dir: 0.7, speed: 0.4 };
 const camTarget = new THREE.Vector3();
 
+// Quality steps down by itself on a slow machine (look.js judge) and stays down. __view.quality: q.step = steps taken of
+// `steps`; set on = false to hold it where it is, for timing runs and pictures.
+const quality = { on: true, q: UNJUDGED, steps: ladder(renderer.getPixelRatio()) };
+function stepDown({ ratio, shadow, shade }) {
+  if (ratio) { renderer.setPixelRatio(ratio); resize(); }
+  if (shade) look.shadeSamples(shade);
+  if (shadow) {
+    const s = sky.light.shadow;
+    s.mapSize.set(shadow, shadow);
+    s.map.dispose();
+    s.map = null; // made anew in the next shadow pass
+    renderer.shadowMap.needsUpdate = true;
+  }
+}
+if (import.meta.env.DEV) window.__view.quality = quality;
+
 const FRAME_MS = 1000 / 60; // cap: high-refresh screens would otherwise draw 120-144 fps
 let drawn = 0, pace = last;
 
@@ -313,9 +334,14 @@ function frame(now) {
   const elapsed = now - pace;
   if (elapsed < FRAME_MS - 1) return; // 1 ms slack so a 60 Hz screen's vsync jitter never drops a frame
   pace = elapsed >= FRAME_MS ? now - (elapsed % FRAME_MS) : now; // carry the remainder so 144 Hz averages 60
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const ms = now - last, dt = Math.min(0.1, ms / 1000);
   last = now;
   renderer.shadowMap.needsUpdate = (drawn++ & 1) === 0;
+  if (quality.on) {
+    const { step } = quality.q;
+    quality.q = judge(quality.q, ms, quality.steps.length, document.hidden);
+    if (quality.q.step > step) stepDown(quality.steps[step]);
+  }
   time += dt;
   // sim in fixed-ish substeps
   let simDt = dt * speed;
@@ -353,7 +379,7 @@ function frame(now) {
 
   sky.update(dayFrac, seasonPos, sim.weather, t, time, sim.villages.find((v) => v.event?.kind === 'comet')?.event ?? null);
   G.uNight.value = sky.night;
-  water.update(time, sky, sim.weather);
+  water.update(sky, sim.weather);
   water.uniforms.uIce.value = smoothstep(0.4, 1, sim.snow) * 0.35;
   terrain.update(dt, seasonPos);
   vegetation.grassUniforms.uGrassA.value.copy(terrain.uniforms.uGrassA.value);
@@ -368,7 +394,7 @@ function frame(now) {
   });
   updateMaterials(sky.night, time);
 
-  renderer.render(scene, camera);
+  look.render();
   if (hoverAt) {
     const h = pick(...hoverAt);
     ui.tip(h && (h.v ? villagerTip(h.v, h.village) : buildingTip(h.b, h.village)), ...hoverAt);

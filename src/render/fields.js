@@ -1,6 +1,9 @@
 // Farm fields: terrain-draped soil patch (furrows, sowing, stubble) + instanced crops that grow and ripen.
 import * as THREE from 'three';
 import { G } from './env.js';
+import { scan } from './scans.js';
+import { wheatMaterial, wheatShape } from './undergrowth.js';
+import { mulberry32 } from '../core/rng.js';
 
 const STATE = { grass: 0, plowed: 1, sown: 2, growing: 3, ripe: 4, stubble: 5 };
 
@@ -9,17 +12,9 @@ export class FieldsView {
     this.scene = scene;
     this.sim = sim;
     this.views = new Map();
-    const blade = new THREE.ConeGeometry(0.09, 1, 4, 1).translate(0, 0.5, 0);
-    const ear = new THREE.CylinderGeometry(0.05, 0.03, 0.22, 4).translate(0, 1.05, 0);
-    this.cropGeo = mergeSimple([blade, ear]);
-    this.cropMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
-    this.cropMat.onBeforeCompile = (sh) => {
-      sh.uniforms.uTime = G.uTime;
-      sh.uniforms.uWind = G.uWind;
-      sh.vertexShader = 'uniform float uTime; uniform float uWind;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-        vec3 ip = instanceMatrix[3].xyz;
-        transformed.x += sin(uTime * 1.8 + ip.x * 0.4 + ip.z * 0.3) * position.y * 0.12 * (0.4 + uWind);`);
-    };
+    this.soil = { uSoil: { value: scan('brown_mud_leaves_01', 'diff') }, uSoilOn: { value: 0 } };
+    this.cropGeo = wheatShape(mulberry32(3));
+    this.cropMat = wheatMaterial();
   }
 
   make(f) {
@@ -34,23 +29,26 @@ export class FieldsView {
       pos.setXYZ(i, x, T.heightAt(x, z) + 0.06, z);
     }
     g.computeVertexNormals();
-    const uni = { uState: { value: 0 }, uNext: { value: 1 }, uRow: { value: 0 }, uW: { value: f.w }, uRows: { value: f.rows } };
+    const uni = { uState: { value: 0 }, uNext: { value: 1 }, uRow: { value: 0 }, uW: { value: f.w }, uD: { value: f.d } };
     const mat = new THREE.MeshStandardMaterial({ roughness: 1, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, uni, { uSnow: G.uSnow });
+      Object.assign(sh.uniforms, uni, this.soil, { uSnow: G.uSnow });
       sh.vertexShader = 'varying vec2 fUv;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n fUv = uv;');
-      sh.fragmentShader = `varying vec2 fUv; uniform float uState, uNext, uRow, uW, uRows, uSnow;
+      sh.fragmentShader = `varying vec2 fUv; uniform float uState, uNext, uRow, uW, uD, uSnow, uSoilOn; uniform sampler2D uSoil;
         float fh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
         vec4 look(float st, vec2 uv) {
           float fur = sin(uv.x * uW * 3.14159 / 0.55) * 0.5 + 0.5;
           vec3 soil = mix(vec3(0.22,0.15,0.09), vec3(0.36,0.25,0.15), fur);
-          soil *= 0.9 + fh(floor(uv * 200.0)) * 0.2;
+          vec3 dug = texture2D(uSoil, uv * vec2(uW, uD) / 1.3).rgb / vec3(0.139, 0.100, 0.038); // around its mean
+          vec3 big = texture2D(uSoil, uv.yx * vec2(uD, uW) / 7.7).rgb / vec3(0.139, 0.100, 0.038);
+          float clods = mix(0.9 + fh(floor(uv * 200.0)) * 0.2, dot(dug, vec3(0.3, 0.6, 0.1)) * (0.5 + 0.5 * dot(big, vec3(0.3, 0.6, 0.1))), uSoilOn);
+          soil *= clods;
           if (st < 0.5) return vec4(0.0);
           if (st < 1.5) return vec4(soil, 1.0);
           if (st < 2.5) { float sp = step(0.93, fh(floor(uv * vec2(uW * 4.0, 60.0)))) * fur; return vec4(mix(soil, vec3(0.35,0.55,0.2), sp), 1.0); }
           if (st < 4.5) return vec4(mix(soil, vec3(0.3,0.4,0.15), 0.25), 1.0);
-          vec3 stub = mix(vec3(0.62,0.53,0.3), vec3(0.45,0.38,0.22), fur);
-          return vec4(stub * (0.9 + fh(floor(uv * 300.0)) * 0.2), 1.0);
+          vec3 stub = mix(vec3(0.40,0.33,0.19), vec3(0.24,0.19,0.11), fur);
+          return vec4(stub * (0.5 + 0.5 * clods), 1.0);
         }
         ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
           float done = step(fUv.x, uRow);
@@ -81,6 +79,7 @@ export class FieldsView {
   }
 
   update() {
+    this.soil.uSoilOn.value = +(this.soil.uSoil.value.version > 0);
     for (const f of this.sim.villages.flatMap((v) => v.fields)) {
       if (!f.live) continue;
       let v = this.views.get(f.id);
@@ -97,37 +96,22 @@ export class FieldsView {
       const showCrops = f.state === 'growing' || f.state === 'ripe';
       if (!showCrops) { v.crops.count = 0; continue; }
       const M = new THREE.Matrix4(), q = new THREE.Quaternion(), col = new THREE.Color();
-      const green = new THREE.Color(0.32, 0.5, 0.16), gold = new THREE.Color(0.85, 0.68, 0.28);
+      const green = new THREE.Color(0.125, 0.175, 0.05), gold = new THREE.Color(0.46, 0.33, 0.135);
       const ripen = f.state === 'ripe' ? 1 : THREE.MathUtils.smoothstep(g, 0.6, 1);
       const harvested = f.state === 'ripe' ? f.row / f.rows : 0;
       let n = 0;
       for (const [x, y, z, u, s, r] of v.spots) {
         if (u < harvested) continue;
         const h = (0.15 + 0.95 * Math.max(g, f.state === 'ripe' ? 1 : 0)) * s;
-        M.compose(new THREE.Vector3(x, y, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r), new THREE.Vector3(1, h, 1));
+        M.compose(new THREE.Vector3(x, y, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r), new THREE.Vector3(s, h, s));
         v.crops.setMatrixAt(n, M);
         v.crops.setColorAt(n, col.copy(green).lerp(gold, Math.min(1, ripen * (0.85 + s * 0.15))));
         n++;
       }
       v.crops.count = n;
       v.crops.instanceMatrix.needsUpdate = true;
+      v.crops.computeBoundingSphere(); // three keeps the first one, made while nothing grew
       if (v.crops.instanceColor) v.crops.instanceColor.needsUpdate = true;
     }
   }
-}
-
-function mergeSimple(geos) {
-  const parts = geos.map((g) => (g.index ? g.toNonIndexed() : g));
-  const n = parts.reduce((a, g) => a + g.attributes.position.count, 0);
-  const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3);
-  let o = 0;
-  for (const g of parts) {
-    pos.set(g.attributes.position.array, o * 3);
-    nor.set(g.attributes.normal.array, o * 3);
-    o += g.attributes.position.count;
-  }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  return out;
 }
