@@ -1,4 +1,4 @@
-// Procedural canvas textures (no downloaded assets).
+// Procedural canvas textures: what shows until the scans (scans.js) have loaded, and what no scan covers.
 import * as THREE from 'three';
 import { mulberry32 } from '../core/rng.js';
 
@@ -22,6 +22,20 @@ function grain(g, s, rng, n, alpha, light = true) {
     g.fillStyle = rgb(v, v, v, rng() * alpha);
     g.fillRect(rng() * s, rng() * s, 1 + rng() * 2, 1 + rng() * 2);
   }
+}
+
+// Normal map from a canvas texture's brightness: dark joints sink, light faces rise.
+function normalsOf(tex, depth) {
+  const s = tex.image.width, src = tex.image.getContext('2d').getImageData(0, 0, s, s).data;
+  const h = (x, y) => src[(((y + s) % s) * s + ((x + s) % s)) * 4] / 255 * depth;
+  return canvas(s, (g) => {
+    const out = g.createImageData(s, s);
+    for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
+      const dx = h(x - 1, y) - h(x + 1, y), dy = h(x, y + 1) - h(x, y - 1), l = Math.hypot(dx, dy, 1);
+      out.data.set([(dx / l * 0.5 + 0.5) * 255, (dy / l * 0.5 + 0.5) * 255, (0.5 / l + 0.5) * 255, 255], (y * s + x) * 4);
+    }
+    g.putImageData(out, 0, 0);
+  }, { srgb: false });
 }
 
 export function makeTextures() {
@@ -195,5 +209,5 @@ export function makeTextures() {
     }
   }, { repeat: false });
 
-  return { thatch, plaster, timber, planks, stone, shingles, cloth, soft, smoke };
+  return { thatch, plaster, timber, planks, stone, shingles, shinglesNor: normalsOf(shingles, 1.5), cloth, soft, smoke };
 }

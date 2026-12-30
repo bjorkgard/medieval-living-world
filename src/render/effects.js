@@ -2,6 +2,7 @@
 // lantern glows + a small pool of point lights, and bird flocks.
 import * as THREE from 'three';
 import { G } from './env.js';
+import { AIR, HAZE } from './sky.js';
 
 // Per-frame scratch objects, reused so update() allocates nothing.
 const _M = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
@@ -14,26 +15,39 @@ const PVERT = /* glsl */ `
   attribute float aSize; attribute float aAlpha; attribute vec3 aColor;
   varying float vAlpha; varying vec3 vColor;
   uniform float uScale;
-  #include <fog_pars_vertex>
+  #ifdef USE_FOG
+    ${HAZE}
+    varying vec4 vHaze;
+  #endif
   void main() {
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     gl_PointSize = min(aSize * uScale / -mvPosition.z, 64.0);
     vAlpha = aAlpha; vColor = aColor;
-    #include <fog_vertex>
+    #ifdef USE_FOG
+      vHaze = haze((modelMatrix * vec4(position, 1.0)).xyz);
+    #endif
   }
 `;
 const PFRAG = /* glsl */ `
   uniform sampler2D uTex;
   varying float vAlpha; varying vec3 vColor;
-  #include <common>
-  #include <fog_pars_fragment>
+  #ifdef USE_FOG
+    varying vec4 vHaze;
+  #endif
   void main() {
     vec4 t = texture2D(uTex, gl_PointCoord);
     gl_FragColor = vec4(vColor, t.a * vAlpha);
+    #ifdef ADDITIVE
+      gl_FragColor.a *= t.a; // light adds up linearly, so a soft edge needs a steeper falloff
+    #endif
     if (gl_FragColor.a < 0.003) discard;
-    #include <colorspace_fragment>
-    #include <fog_fragment>
+    #ifdef USE_FOG
+      gl_FragColor.rgb *= vHaze.a;
+      #ifndef ADDITIVE
+        gl_FragColor.rgb += vHaze.rgb * (1.0 - vHaze.a); // added light only fades
+      #endif
+    #endif
   }
 `;
 
@@ -58,11 +72,11 @@ class Pool {
     this.geo = g;
     this.mat = new THREE.ShaderMaterial({
       vertexShader: PVERT, fragmentShader: PFRAG,
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 600 } }]),
+      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...AIR, uScale: { value: 600 }, uTex: { value: tex } }, // the renderer writes the fog ones
+      defines: additive ? { ADDITIVE: 1 } : {},
       transparent: true, depthWrite: false, fog,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
-    this.mat.uniforms.uTex = { value: tex };
     this.points = new THREE.Points(g, this.mat);
     this.points.frustumCulled = false;
     scene.add(this.points);
@@ -100,14 +114,15 @@ class Pool {
 }
 
 export class Effects {
-  constructor(scene, tex, sim, renderer) {
+  // air: the scene of see-through things (Look)
+  constructor(scene, tex, sim, renderer, air = scene) {
     this.scene = scene;
     this.sim = sim;
-    this.smoke = new Pool(scene, 2600, tex.smoke, false);
-    this.sparks = new Pool(scene, 500, tex.soft, true);
-    this.fire = new Pool(scene, 300, tex.soft, true);
-    this.glow = new Pool(scene, 256, tex.soft, true);
-    this.beaconGlow = new Pool(scene, BEACON_SLOTS, tex.soft, true, false); // fog-free: a lighthouse halo shows at any range
+    this.smoke = new Pool(air, 2600, tex.smoke, false);
+    this.sparks = new Pool(air, 500, tex.soft, true);
+    this.fire = new Pool(air, 300, tex.soft, true);
+    this.glow = new Pool(air, 256, tex.soft, true);
+    this.beaconGlow = new Pool(air, BEACON_SLOTS, tex.soft, true, false); // fog-free: a lighthouse halo shows at any range
     this.emitters = [];
     this.lightAnchors = [];
     this.pointLights = [];
@@ -116,8 +131,8 @@ export class Effects {
       scene.add(L);
       this.pointLights.push(L);
     }
-    this.makeRain(scene);
-    this.makeSnow(scene, tex);
+    this.makeRain(air);
+    this.makeSnow(air, tex);
     this.makeLeaves(scene);
     this.makeBirds(scene);
     this.renderer = renderer;
@@ -156,7 +171,7 @@ export class Effects {
     const g = new THREE.PlaneGeometry(0.16, 0.12);
     this.leaves = new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.8 }), 500);
     this.leafState = [];
-    const pal = [0xd08020, 0xc04a18, 0xe0b030, 0x9a3a18, 0xd8a040];
+    const pal = [0xa5834c, 0x98613f, 0xb89a5c, 0x7a4a33, 0xa08450];
     for (let i = 0; i < 500; i++) {
       this.leaves.setColorAt(i, new THREE.Color(pal[i % pal.length]));
       this.leafState.push({ x: 0, y: -100, z: 0, vy: 0, ph: Math.random() * 6, spin: 1 + Math.random() * 3 });
@@ -193,7 +208,7 @@ export class Effects {
     const sim = this.sim;
     const ws = 0.4 + wind.speed * 1.6, windV = _windV;
     windV[0] = Math.cos(wind.dir) * ws; windV[1] = Math.sin(wind.dir) * ws;
-    const amb = 0.35 + 0.65 * (1 - night);
+    const amb = 0.06 + 0.94 * (1 - night);
     for (const e of this.emitters) {
       const [x, y, z] = e.p;
       if (e.kind === 'smoke') {
@@ -254,7 +269,7 @@ export class Effects {
       // a beacon's glow keeps at least BEACON_PX on screen however far off, so the fire reads from across the map
       const far = beacon ? (BEACON_PX * Math.hypot(a.p[0] - cam.x, a.p[1] - cam.y, a.p[2] - cam.z)) / P.mat.uniforms.uScale.value : 0;
       P.size[i] = Math.max(far, a.kind === 'fire' ? 9 : a.kind === 'forge' ? 6 : beacon ? 30 : 3.2) * fl;
-      P.alpha[i] = on * (a.kind === 'lantern' ? 0.55 : beacon ? 0.8 : 0.45);
+      P.alpha[i] = on * (a.kind === 'lantern' ? 0.35 : beacon ? 0.8 : 0.45);
       const gc = P.col, k = i * 3;
       gc[k] = a.color.r; gc[k + 1] = a.color.g; gc[k + 2] = a.color.b;
     }
@@ -303,7 +318,7 @@ export class Effects {
       }
       this.rain.geometry.attributes.position.needsUpdate = true;
       this.rain.material.opacity = 0.18 + raining * 0.25;
-      this.rain.material.color.setScalar(0.55 + amb * 0.3);
+      this.rain.material.color.setScalar(0.85 * amb);
     }
     // snow
     const snowing = weather.kind === 'snow' ? weather.precip : 0;

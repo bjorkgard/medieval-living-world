@@ -27,7 +27,7 @@ class VillageBuildings {
     const K = new Kit();
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2;
-      K.ball(MATS.stone, 0.22, Math.cos(a) * 0.75, 0.1, Math.sin(a) * 0.75, { detail: 0, color: 0xb0a898, sy: 0.7 });
+      K.ball(MATS.rock, 0.22, Math.cos(a) * 0.75, 0.1, Math.sin(a) * 0.75, { detail: 0, color: 0xb0a898, sy: 0.7 });
     }
     for (let i = 0; i < 4; i++) K.cyl(MATS.timber, 0.07, 0.08, 1.0, 5, 0, 0.25, 0, { rz: 1.1, ry: (i / 4) * Math.PI * 2, color: 0x6a4a30 });
     K.box(MATS.glow, 0.5, 0.06, 0.5, 0, 0.05, 0);
@@ -45,9 +45,6 @@ class VillageBuildings {
   }
 
   makePiles() {
-    const logGeo = new THREE.CylinderGeometry(0.17, 0.19, 2.4, 7).rotateZ(Math.PI / 2);
-    const plankGeo = new THREE.BoxGeometry(2.2, 0.07, 0.25);
-    const stoneGeo = new THREE.DodecahedronGeometry(0.28, 0);
     const sackGeo = new THREE.IcosahedronGeometry(0.28, 1).scale(1, 0.75, 1);
     const mk = (geo, mat, n) => {
       const m = new THREE.InstancedMesh(geo, mat, n);
@@ -57,12 +54,16 @@ class VillageBuildings {
       this.scene.add(m);
       return m;
     };
-    const std = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
+    const K = new Kit();
+    K.cyl(MATS.timber, 0.17, 0.19, 2.4, 7, 0, 0, 0, { rz: Math.PI / 2, color: 0xc8b090 });
+    K.box(MATS.planks, 2.2, 0.07, 0.25, 0, 0, 0, { color: 0xffffff });
+    K.ball(MATS.rock, 0.28, 0, 0, 0, { detail: 1, sy: 0.8 });
+    const kit = (mat, n) => mk(K.parts.get(mat)[0], mat, n);
     this.piles = {
-      logs: mk(logGeo, std(0xa07a52), 24),
-      planks: mk(plankGeo, std(0xd8b890), 40),
-      stone: mk(stoneGeo, std(0x9a958c), 40),
-      food: mk(sackGeo, std(0xc8b088), 16),
+      logs: kit(MATS.timber, 24),
+      planks: kit(MATS.planks, 40),
+      stone: kit(MATS.rock, 40),
+      food: mk(sackGeo, new THREE.MeshStandardMaterial({ color: 0xa8977a, roughness: 0.9 }), 16),
     };
     this.pileT = 0;
   }

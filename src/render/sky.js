@@ -1,6 +1,34 @@
-// Sky dome (gradient, sun, moon, stars, drifting clouds), sun/moon light with camera-following shadows, fog.
+// Sky dome (gradient, sun, moon, stars, drifting clouds), sun/moon light with camera-following shadows, haze.
 import * as THREE from 'three';
 import { smoothstep, lerp } from '../core/rng.js';
+import { G } from './env.js';
+
+// Uniforms the dome, the haze and the see-through materials share, set by SkyView.update.
+export const AIR = {
+  uTop: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3() },
+  uNight: { value: 0 }, uCloud: { value: 0 }, uSunVis: { value: 1 }, uTime: { value: 0 }, uHaze: { value: 0.002 },
+};
+
+// skyBase: the dome without disc, stars and clouds. haze(world position): rgb = the light of the air on the way there,
+// a = the share of the surface that still shows. The air takes the dome's own colour in that direction, so land and
+// sea melt into it. It thins with height over the sea (views from above stay clear), hardly touches the nearest 30 m
+// (they keep true black) and closes before the map ends.
+export const HAZE = /* glsl */ `
+  uniform vec3 uTop, uHor, uSunDir, uSunCol;
+  uniform float uCloud, uSunVis, uHaze;
+  vec3 skyBase(vec3 d) {
+    float sd = max(dot(d, uSunDir), 0.0);
+    return mix(uHor, uTop, pow(clamp(d.y, 0.0, 1.0), 0.42)) + uSunCol * (pow(sd, 6.0) * 0.22 + pow(sd, 48.0) * 0.5) * (1.0 - uCloud * 0.6) * uSunVis;
+  }
+  float airAt(float y) { return exp(-max(y, 0.0) / 28.0); }
+  vec4 haze(vec3 p) {
+    vec3 r = p - cameraPosition;
+    float L = length(r), k = (max(p.y, 0.0) - max(cameraPosition.y, 0.0)) / 28.0;
+    float mean = abs(k) < 1e-3 ? airAt(p.y) : (airAt(cameraPosition.y) - airAt(p.y)) / k;
+    r /= L;
+    return vec4(skyBase(normalize(vec3(r.x, max(r.y, 0.0), r.z))), exp(-uHaze * L * L / (L + 120.0) * mean - pow(L / 1300.0, 4.0)));
+  }
+`;
 
 const VERT = /* glsl */ `
   varying vec3 vDir;
@@ -11,8 +39,9 @@ const VERT = /* glsl */ `
   }
 `;
 const FRAG = /* glsl */ `
-  uniform vec3 uTop, uHor, uSunDir, uMoonDir, uSunCol;
-  uniform float uNight, uCloud, uTime, uSunVis, uComet;
+  ${HAZE}
+  uniform vec3 uMoonDir;
+  uniform float uNight, uTime, uComet;
   uniform vec3 uCometHead, uCometTail;
   varying vec3 vDir;
   float sHash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -23,10 +52,8 @@ const FRAG = /* glsl */ `
   void main() {
     vec3 d = normalize(vDir);
     float y = d.y;
-    vec3 col = mix(uHor, uTop, pow(clamp(y, 0.0, 1.0), 0.42));
-    col = mix(col, uHor * 0.75, smoothstep(0.0, -0.25, y));
+    vec3 col = skyBase(d);
     float sd = max(dot(d, uSunDir), 0.0);
-    col += uSunCol * (pow(sd, 6.0) * 0.22 + pow(sd, 48.0) * 0.5) * (1.0 - uCloud * 0.6) * uSunVis;
     col += uSunCol * smoothstep(0.99955, 0.99975, sd) * 14.0 * (1.0 - uCloud * 0.95) * uSunVis;
     float md = dot(d, uMoonDir);
     float moon = smoothstep(0.99935, 0.9996, md);
@@ -77,13 +104,12 @@ const PAL = {
 };
 
 export class SkyView {
-  constructor(scene, renderer) {
-    this.scene = scene;
+  // air: the scene of see-through things (Look); its fog is for its built-in materials, the others use haze()
+  constructor(scene, renderer, air) {
+    this.air = air;
     this.renderer = renderer;
     this.uniforms = {
-      uTop: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3() },
-      uMoonDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Color() }, uNight: { value: 0 }, uCloud: { value: 0 },
-      uTime: { value: 0 }, uSunVis: { value: 1 },
+      ...AIR, uMoonDir: { value: new THREE.Vector3() },
       uComet: { value: 0 }, uCometHead: { value: new THREE.Vector3(0, 1, 0) }, uCometTail: { value: new THREE.Vector3(0, 1, 0) },
     };
     const dome = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.ShaderMaterial({
@@ -99,13 +125,13 @@ export class SkyView {
     const sc = this.light.shadow.camera;
     sc.left = -75; sc.right = 75; sc.top = 75; sc.bottom = -75; sc.near = 1; sc.far = 500;
     this.light.shadow.mapSize.set(4096, 4096);
-    this.light.shadow.bias = -0.0004;
+    this.light.shadow.bias = -0.0001;
     this.light.shadow.normalBias = 0.06;
     this.light.shadow.radius = 3;
     scene.add(this.light, this.light.target);
     this.hemi = new THREE.HemisphereLight(0xbcd4ff, 0x4a3f2a, 1.1);
     scene.add(this.hemi);
-    scene.fog = new THREE.FogExp2(0xaabbcc, 0.002);
+    air.fog = new THREE.FogExp2(0xaabbcc, 0.002);
 
     this.top = new THREE.Color();
     this.horizon = new THREE.Color();
@@ -146,7 +172,7 @@ export class SkyView {
     u.uHor.value.copy(hor);
     u.uSunDir.value.copy(sun);
     u.uMoonDir.value.copy(moon);
-    const sunCol = new THREE.Color().setRGB(1, 0.62 + 0.36 * day, 0.35 + 0.6 * day);
+    const sunCol = new THREE.Color().setRGB(1, 0.62 + 0.32 * day, 0.35 + 0.48 * day);
     u.uSunCol.value.copy(sunCol);
     u.uNight.value = night;
     u.uCloud.value = cloud;
@@ -166,7 +192,7 @@ export class SkyView {
     this.lightDir.copy(useSun ? sun : moon);
     if (useSun) {
       this.lightColor.copy(sunCol);
-      this.lightIntensity = smoothstep(-0.03, 0.2, e) * 3.4 * (1 - cloud * 0.7);
+      this.lightIntensity = smoothstep(-0.03, 0.2, e) * 5.2 * (1 - cloud * 0.7);
     } else {
       this.lightColor.setRGB(0.55, 0.65, 1.0);
       this.lightIntensity = 0.55 * smoothstep(0.0, 0.25, moon.y) * (1 - cloud * 0.7);
@@ -175,7 +201,7 @@ export class SkyView {
     L.color.copy(this.lightColor);
     L.intensity = this.lightIntensity;
     // follow the camera target, snapped to shadow texels to avoid shimmering
-    const texel = 150 / 4096;
+    const texel = 150 / L.shadow.mapSize.x;
     const tx = Math.round(target.x / texel) * texel, tz = Math.round(target.z / texel) * texel;
     L.target.position.set(tx, target.y, tz);
     L.position.set(tx + this.lightDir.x * 200, target.y + Math.max(0.08, this.lightDir.y) * 200, tz + this.lightDir.z * 200);
@@ -183,12 +209,16 @@ export class SkyView {
 
     this.ambient.copy(top).lerp(hor, 0.5).multiplyScalar(1.0).add(new THREE.Color(0.04, 0.05, 0.08));
     this.hemi.color.copy(top).lerp(new THREE.Color(1, 1, 1), 0.3 * (1 - night));
-    this.hemi.groundColor.setRGB(0.32, 0.27, 0.18).multiplyScalar(0.3 + 0.7 * (1 - night));
-    this.hemi.intensity = 0.55 + 0.75 * (1 - night) + cloud * 0.25 + night * 0.35;
+    this.hemi.groundColor.setRGB(0.85, 0.78, 0.56).multiplyScalar(0.3 + 0.7 * (1 - night));
+    this.hemi.intensity = 0.5 + 0.6 * (1 - night) + cloud * 0.5 + night * 0.4;
 
-    const fog = this.scene.fog;
+    // the light between the leaves is sunlight too: it goes as the sun sinks and comes back with the
+    // moon. Snow on the ground throws enough sky light up to keep it.
+    G.uLeafSky.value = lerp(1.4 + 1.6 * smoothstep(0, 0.5, e), 3, Math.max(smoothstep(0.1, 0.3, moon.y), G.uSnow.value));
+
+    const fog = this.air.fog;
     fog.color.copy(hor).lerp(top, 0.15);
-    fog.density = 0.0016 + cloud * 0.0009 + weather.precip * (weather.kind === 'clear' || weather.kind === 'cloudy' ? 0 : 0.0028);
-    this.renderer.toneMappingExposure = 1.0 + night * 0.35;
+    fog.density = u.uHaze.value = 0.0023 + cloud * 0.0014 + weather.precip * (weather.kind === 'clear' || weather.kind === 'cloudy' ? 0 : 0.004);
+    this.renderer.toneMappingExposure = 1.7 + night * 0.3;
   }
 }
